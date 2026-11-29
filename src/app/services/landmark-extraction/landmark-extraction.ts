@@ -6,7 +6,6 @@ import { MediaFiles, type MediaFile, type MediaFileId } from '../media-files/med
 import {
   type VideoLandmarksData,
   type FramePoseLandmarks,
-  type PoseLandmarkPoint,
   type LandmarkExtractionOptions,
 } from './landmark-data.interface';
 
@@ -30,11 +29,14 @@ export class LandmarkExtractionService {
 
   private readonly landmarksCache = new Map<MediaFileId, VideoLandmarksData>();
   private activeAbortController: AbortController | null = null;
-  private poseLandmarkerPromise: Promise<PoseLandmarker> | null = null;
-  private poseLandmarkerInstance: PoseLandmarker | null = null;
+  private customPoseLandmarker: PoseLandmarker | null = null;
+  private activePoseLandmarker: PoseLandmarker | null = null;
+  private visionFilesetPromise: Promise<Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>> | null = null;
+  private isDestroyed = false;
 
   constructor() {
     this.destroyRef?.onDestroy(() => {
+      this.isDestroyed = true;
       this.cancelActiveExtraction();
       this.landmarksCache.clear();
       this.disposePoseLandmarker();
@@ -47,8 +49,8 @@ export class LandmarkExtractionService {
    * @param landmarker The custom landmarker instance, or null to reset.
    */
   public setCustomPoseLandmarker(landmarker: PoseLandmarker | null): void {
-    this.poseLandmarkerInstance = landmarker;
-    this.poseLandmarkerPromise = landmarker ? Promise.resolve(landmarker) : null;
+    this.disposePoseLandmarker();
+    this.customPoseLandmarker = landmarker;
   }
 
   /**
@@ -156,6 +158,7 @@ export class LandmarkExtractionService {
       source: new BlobSource(mediaFile.file),
       formats: ALL_FORMATS,
     });
+    let ownedLandmarker: PoseLandmarker | null = null;
 
     try {
       if (abortController.signal.aborted) {
@@ -206,7 +209,20 @@ export class LandmarkExtractionService {
         poolSize: 1,
       });
 
-      const landmarker = await this.getOrCreatePoseLandmarker();
+      let landmarker: PoseLandmarker;
+      if (this.customPoseLandmarker) {
+        landmarker = this.customPoseLandmarker;
+      } else {
+        // MediaPipe PoseLandmarker in VIDEO mode requires strictly monotonically increasing timestamps per
+        // CalculatorGraph. Creating a fresh instance per extraction resets the clock to 0 ms and isolates videos.
+        this.disposePoseLandmarker();
+        ownedLandmarker = await this.initPoseLandmarker();
+        if (this.isDestroyed || abortController.signal.aborted) {
+          throw new DOMException('Landmark extraction was cancelled.', 'AbortError');
+        }
+        this.activePoseLandmarker = ownedLandmarker;
+        landmarker = ownedLandmarker;
+      }
 
       if (abortController.signal.aborted) {
         throw new DOMException('Landmark extraction was cancelled.', 'AbortError');
@@ -222,46 +238,39 @@ export class LandmarkExtractionService {
 
       const frameLandmarks: FramePoseLandmarks[] = [];
       let frameIndex = 0;
+      let lastTimestampMs: number | null = null;
+
+      const processFrame = async (canvas: HTMLCanvasElement | OffscreenCanvas | undefined): Promise<void> => {
+        const targetTime = timestamps[frameIndex] ?? (frameIndex * interval);
+        const rawTimestampMs = Math.max(frameIndex, Math.round(targetTime * 1000));
+        const timestampMs = lastTimestampMs === null ? rawTimestampMs : Math.max(lastTimestampMs + 1, rawTimestampMs);
+        lastTimestampMs = timestampMs;
+
+        const landmarksForFrame = canvas
+          ? this.detectFrameLandmarks(landmarker, canvas, timestampMs)
+          : null;
+
+        frameLandmarks.push(landmarksForFrame);
+        frameIndex++;
+
+        options?.onProgress?.({
+          mediaFileId: mediaFile.id,
+          currentFrame: frameIndex,
+          totalFrames,
+          progressPercentage: Math.min(100, Math.round((frameIndex / totalFrames) * 100)),
+          phase: 'detecting',
+        });
+
+        // Non-blocking yield to event loop
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      };
 
       if (typeof sink.canvasesAtTimestamps === 'function') {
         for await (const wrappedCanvas of sink.canvasesAtTimestamps(clampedTimestamps)) {
           if (abortController.signal.aborted) {
             throw new DOMException('Landmark extraction was cancelled.', 'AbortError');
           }
-
-          const targetTime = timestamps[frameIndex] ?? (frameIndex * interval);
-          const timestampMs = Math.max(frameIndex, Math.round(targetTime * 1000));
-
-          let landmarksForFrame: PoseLandmarkPoint[] | null = null;
-          if (wrappedCanvas?.canvas) {
-            try {
-              const result = landmarker.detectForVideo(wrappedCanvas.canvas, timestampMs);
-              if (result.landmarks && result.landmarks.length > 0) {
-                landmarksForFrame = result.landmarks[0].map((lm) => ({
-                  x: lm.x,
-                  y: lm.y,
-                  z: lm.z,
-                  visibility: lm.visibility,
-                }));
-              }
-            } catch (_e) {
-              // Frame inference error: mark frame landmarks as null
-            }
-          }
-
-          frameLandmarks.push(landmarksForFrame);
-          frameIndex++;
-
-          options?.onProgress?.({
-            mediaFileId: mediaFile.id,
-            currentFrame: frameIndex,
-            totalFrames,
-            progressPercentage: Math.min(100, Math.round((frameIndex / totalFrames) * 100)),
-            phase: 'detecting',
-          });
-
-          // Non-blocking yield to event loop
-          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          await processFrame(wrappedCanvas?.canvas);
         }
       } else if (typeof (sink as unknown as MockCanvasSink).getCanvas === 'function') {
         // Fallback for mock environments
@@ -269,41 +278,9 @@ export class LandmarkExtractionService {
           if (abortController.signal.aborted) {
             throw new DOMException('Landmark extraction was cancelled.', 'AbortError');
           }
-
           const mockSink = sink as unknown as MockCanvasSink;
           const wrappedCanvas = await mockSink.getCanvas(clampedT);
-          const targetTime = timestamps[frameIndex] ?? (frameIndex * interval);
-          const timestampMs = Math.max(frameIndex, Math.round(targetTime * 1000));
-
-          let landmarksForFrame: PoseLandmarkPoint[] | null = null;
-          if (wrappedCanvas?.canvas) {
-            try {
-              const result = landmarker.detectForVideo(wrappedCanvas.canvas, timestampMs);
-              if (result.landmarks && result.landmarks.length > 0) {
-                landmarksForFrame = result.landmarks[0].map((lm) => ({
-                  x: lm.x,
-                  y: lm.y,
-                  z: lm.z,
-                  visibility: lm.visibility,
-                }));
-              }
-            } catch (_e) {
-              // Frame inference error
-            }
-          }
-
-          frameLandmarks.push(landmarksForFrame);
-          frameIndex++;
-
-          options?.onProgress?.({
-            mediaFileId: mediaFile.id,
-            currentFrame: frameIndex,
-            totalFrames,
-            progressPercentage: Math.min(100, Math.round((frameIndex / totalFrames) * 100)),
-            phase: 'detecting',
-          });
-
-          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          await processFrame(wrappedCanvas?.canvas);
         }
       }
 
@@ -327,6 +304,12 @@ export class LandmarkExtractionService {
 
       return resultData;
     } finally {
+      if (ownedLandmarker) {
+        this.closePoseLandmarker(ownedLandmarker);
+        if (this.activePoseLandmarker === ownedLandmarker) {
+          this.activePoseLandmarker = null;
+        }
+      }
       input.dispose();
       if (options?.abortSignal) {
         options.abortSignal.removeEventListener('abort', onExternalAbort);
@@ -338,35 +321,57 @@ export class LandmarkExtractionService {
   }
 
   /**
-   * Initializes or returns the singleton MediaPipe PoseLandmarker task instance.
+   * Runs pose landmark detection on a single decoded frame canvas.
    *
-   * @returns A promise resolving to the PoseLandmarker instance.
+   * @param landmarker The PoseLandmarker instance to invoke.
+   * @param canvas The decoded frame canvas.
+   * @param timestampMs Strictly monotonically increasing frame timestamp in milliseconds.
+   * @returns Normalized pose landmarks for the detected person, or null if none detected or inference failed.
    */
-  private async getOrCreatePoseLandmarker(): Promise<PoseLandmarker> {
-    if (this.poseLandmarkerInstance) {
-      return this.poseLandmarkerInstance;
-    }
-
-    if (!this.poseLandmarkerPromise) {
-      this.poseLandmarkerPromise = this.initPoseLandmarker();
-    }
-
+  private detectFrameLandmarks(
+    landmarker: PoseLandmarker,
+    canvas: HTMLCanvasElement | OffscreenCanvas,
+    timestampMs: number,
+  ): FramePoseLandmarks {
     try {
-      this.poseLandmarkerInstance = await this.poseLandmarkerPromise;
-      return this.poseLandmarkerInstance;
-    } catch (error) {
-      this.poseLandmarkerPromise = null;
-      throw error;
+      const result = landmarker.detectForVideo(canvas, timestampMs);
+      if (result.landmarks && result.landmarks.length > 0) {
+        return result.landmarks[0].map((lm) => ({
+          x: lm.x,
+          y: lm.y,
+          z: lm.z,
+          visibility: lm.visibility,
+        }));
+      }
+    } catch (_e) {
+      // Frame inference error: mark frame landmarks as null
     }
+    return null;
   }
 
   /**
-   * Instantiates the PoseLandmarker task with WASM assets and model paths.
+   * Loads and caches the MediaPipe WASM fileset configuration.
+   *
+   * @returns A promise resolving to the loaded WASM fileset.
+   */
+  private async getVisionFileset(): Promise<Awaited<ReturnType<typeof FilesetResolver.forVisionTasks>>> {
+    if (!this.visionFilesetPromise) {
+      this.visionFilesetPromise = FilesetResolver.forVisionTasks(LandmarkExtractionService.WASM_LOCAL_URL)
+        .catch((error) => {
+          this.visionFilesetPromise = null;
+          throw error;
+        });
+    }
+    return this.visionFilesetPromise;
+  }
+
+  /**
+   * Instantiates a fresh PoseLandmarker task with WASM assets and model paths.
    *
    * @returns The created PoseLandmarker instance.
    */
   private async initPoseLandmarker(): Promise<PoseLandmarker> {
-    const vision = await FilesetResolver.forVisionTasks(LandmarkExtractionService.WASM_LOCAL_URL);
+    const vision = await this.getVisionFileset();
 
     // Try GPU delegate first, fallback to CPU delegate
     try {
@@ -398,17 +403,25 @@ export class LandmarkExtractionService {
   }
 
   /**
-   * Cleans up the PoseLandmarker task instance.
+   * Closes a PoseLandmarker task instance while ignoring teardown errors.
+   *
+   * @param landmarker The PoseLandmarker instance to close.
+   */
+  private closePoseLandmarker(landmarker: PoseLandmarker): void {
+    try {
+      landmarker.close?.();
+    } catch (_e) {
+      // Ignore close errors during tear down
+    }
+  }
+
+  /**
+   * Cleans up the currently active PoseLandmarker task instance.
    */
   private disposePoseLandmarker(): void {
-    if (this.poseLandmarkerInstance) {
-      try {
-        this.poseLandmarkerInstance.close?.();
-      } catch (_e) {
-        // Ignore close errors during tear down
-      }
-      this.poseLandmarkerInstance = null;
+    if (this.activePoseLandmarker) {
+      this.closePoseLandmarker(this.activePoseLandmarker);
+      this.activePoseLandmarker = null;
     }
-    this.poseLandmarkerPromise = null;
   }
 }
