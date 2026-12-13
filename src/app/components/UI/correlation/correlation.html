@@ -33,14 +33,22 @@ direction="vertical"
     ></app-info-card>
   } @else {
     <div top class="card correlation-container">
-      <ol #correlationList class="correlation-list" role="list">
+      <ol
+      #correlationList
+      class="correlation-list"
+      role="list"
+      aria-label="Correlação entre segmentos de texto e vídeo"
+      appListNavigation
+      >
         @for (row of correlationRows(); track row.index; let first = $first; let last = $last) {
-          <li class="correlation-item" role="listitem">
+          <li class="correlation-item" role="listitem" data-nav-item>
             <div class="correlation-text-segment-container">
               @if (row.textSegment) {
                 <button
                 #segmentTextButton
                 class="segment-text-button"
+                data-nav-col="text"
+                data-nav-main
                 [attr.data-segment-id]="row.textSegment.pdfJsId"
                 [attr.data-segment-page]="row.textSegment.page"
                 [aria-pressed]="row.textSegment.pdfJsId === selectedSegmentPdfJsId()?.pdfJsId"
@@ -71,6 +79,7 @@ direction="vertical"
               @if (row.videoSegment) {
                 <button
                 class="correlation-video-segment-button"
+                data-nav-col="video"
                 [class.selected]="row.textSegment ? row.textSegment.pdfJsId === selectedSegmentPdfJsId()?.pdfJsId : false"
                 [attr.aria-pressed]="row.textSegment ? row.textSegment.pdfJsId === selectedSegmentPdfJsId()?.pdfJsId : false"
                 (click)="onSegmentButtonClick(row.textSegment)"
@@ -98,6 +107,7 @@ direction="vertical"
                   <button
                   #upButton
                   class="up-button"
+                  data-nav-col="up"
                   [attr.data-video-index]="row.index"
                   [attr.aria-label]="'Mover segmento de vídeo ' + (row.index + 1) + ' para cima'"
                   [disabled]="first"
@@ -108,6 +118,7 @@ direction="vertical"
                   <button
                   #downButton
                   class="down-button"
+                  data-nav-col="down"
                   [attr.data-video-index]="row.index"
                   [attr.aria-label]="'Mover segmento de vídeo ' + (row.index + 1) + ' para baixo'"
                   [disabled]="last"

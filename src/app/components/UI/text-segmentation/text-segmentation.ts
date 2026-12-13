@@ -28,10 +28,11 @@ import { UndoRedoService } from '../../../services/undo/undo-redo';
 import { TextSegmentationCommand } from '../../../services/undo/commands/text-segmentation-commands';
 
 import { PdfViewer } from '../../common/pdf-viewer/pdf-viewer';
+import { ListNavigation } from '../../../directives/list-navigation';
 
 @Component({
   selector: 'app-text-segmentation',
-  imports: [Split, InfoCard, PdfViewer, NgTemplateOutlet],
+  imports: [Split, InfoCard, PdfViewer, NgTemplateOutlet, ListNavigation],
   templateUrl: './text-segmentation.html',
   styleUrl: './text-segmentation.scss',
 })
@@ -226,8 +227,10 @@ export class TextSegmentation implements OnDestroy {
     afterNextRender(() => {
       const buttonToFocus = this.upButtons()
         .find((button) => button.nativeElement.getAttribute('data-segment-id') === segment.pdfJsId);
-      if (buttonToFocus) {
+      if (buttonToFocus && !buttonToFocus.nativeElement.disabled) {
         buttonToFocus.nativeElement.focus();
+      } else {
+        this.focusMainButtonForSegment(segment.pdfJsId);
       }
     }, { injector: this.injector });
   }
@@ -248,8 +251,10 @@ export class TextSegmentation implements OnDestroy {
     afterNextRender(() => {
       const buttonToFocus = this.downButtons()
         .find((button) => button.nativeElement.getAttribute('data-segment-id') === segment.pdfJsId);
-      if (buttonToFocus) {
+      if (buttonToFocus && !buttonToFocus.nativeElement.disabled) {
         buttonToFocus.nativeElement.focus();
+      } else {
+        this.focusMainButtonForSegment(segment.pdfJsId);
       }
     }, { injector: this.injector });
   }
@@ -351,6 +356,19 @@ export class TextSegmentation implements OnDestroy {
         }
       }
     }
+  }
+
+  /**
+   * Focuses the main segment button for a given segment ID (used as fallback when a reorder button becomes disabled).
+   *
+   * @param pdfJsId The PDF.js ID of the segment whose main button should receive focus.
+   */
+  private focusMainButtonForSegment(pdfJsId: string): void {
+    const item = this.segmentItems().find(
+      (segmentItem) => segmentItem.nativeElement.getAttribute('data-segment-id') === pdfJsId
+    );
+    const mainButton = item?.nativeElement.querySelector<HTMLButtonElement>('[data-nav-main]');
+    mainButton?.focus();
   }
 
   /**

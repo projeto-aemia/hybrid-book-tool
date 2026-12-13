@@ -407,5 +407,47 @@ describe('Correlation', () => {
       segmentButton.nativeElement.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
       expect(component['hoveredSegmentPdfJsId']()).toEqual({ pdfJsId: 'pdfjs-test', page: 2 });
     });
+
+    it('should navigate correlation items with ArrowUp/ArrowDown/Home/End while keeping native Tab order', async () => {
+      mediaFilesService.textRecord.set({ file: null, type: 'application/pdf', url: 'blob:test' });
+      textSegmentationService.segments.set([
+        { sequentialId: 0, pdfJsId: 'pdfjs-0', page: 1, text: 'Seg 1', excluded: false, linkedChildren: [] },
+        { sequentialId: 1, pdfJsId: 'pdfjs-1', page: 1, text: 'Seg 2', excluded: false, linkedChildren: [] },
+        { sequentialId: 2, pdfJsId: 'pdfjs-2', page: 1, text: 'Seg 3', excluded: false, linkedChildren: [] },
+      ]);
+      videoSegmentationService.segments.set([
+        { fileId: 'media-1' as MediaFileId, name: 'Video 1', startTime: 0, endTime: 10, thumbnail: null },
+        { fileId: 'media-1' as MediaFileId, name: 'Video 2', startTime: 10, endTime: 20, thumbnail: null },
+        { fileId: 'media-1' as MediaFileId, name: 'Video 3', startTime: 20, endTime: 30, thumbnail: null },
+      ]);
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      const items = fixture.debugElement
+        .queryAll(By.css('[data-nav-item]'))
+        .map((el) => el.nativeElement as HTMLElement);
+      const item0Text = items[0].querySelector<HTMLButtonElement>('.segment-text-button')!;
+      const item0Video = items[0].querySelector<HTMLButtonElement>('.correlation-video-segment-button')!;
+      const item1Video = items[1].querySelector<HTMLButtonElement>('.correlation-video-segment-button')!;
+      const item2Text = items[2].querySelector<HTMLButtonElement>('.segment-text-button')!;
+      const item1Up = items[1].querySelector<HTMLButtonElement>('.up-button')!;
+
+      expect(item0Text.getAttribute('tabindex')).toBeNull();
+      expect(item0Video.getAttribute('tabindex')).toBeNull();
+
+      item0Video.focus();
+      item0Video.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(item1Video);
+
+      item1Up.focus();
+      item1Up.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(item0Text);
+
+      item0Text.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(item2Text);
+
+      item2Text.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(item0Text);
+    });
   });
 });

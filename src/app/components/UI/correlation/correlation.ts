@@ -32,6 +32,7 @@ import { UndoRedoService } from '../../../services/undo/undo-redo';
 import { ReorderCorrelationCommand } from '../../../services/undo/commands/correlation-commands';
 import { PdfViewer } from '../../common/pdf-viewer/pdf-viewer';
 import { VideoPlayer } from '../../common/video-player/video-player';
+import { ListNavigation } from '../../../directives/list-navigation';
 
 export interface CorrelationRow {
   textSegment: TextSegment | null,
@@ -41,7 +42,7 @@ export interface CorrelationRow {
 
 @Component({
   selector: 'app-correlation',
-  imports: [Split, InfoCard, PdfViewer, VideoPlayer, NgTemplateOutlet],
+  imports: [Split, InfoCard, PdfViewer, VideoPlayer, NgTemplateOutlet, ListNavigation],
   templateUrl: './correlation.html',
   styleUrl: './correlation.scss',
 })
@@ -221,8 +222,13 @@ export class Correlation implements OnDestroy {
     afterNextRender(() => {
       const buttonToFocus = this.upButtons()
         .find((button) => button.nativeElement.getAttribute('data-video-index') === (index - 1).toString());
-      if (buttonToFocus) {
+      if (buttonToFocus && !buttonToFocus.nativeElement.disabled) {
         buttonToFocus.nativeElement.focus();
+      } else {
+        buttonToFocus?.nativeElement
+          .closest('[data-nav-item]')
+          ?.querySelector<HTMLButtonElement>('.correlation-video-segment-button')
+          ?.focus();
       }
     }, { injector: this.injector });
   }
@@ -246,8 +252,13 @@ export class Correlation implements OnDestroy {
     afterNextRender(() => {
       const buttonToFocus = this.downButtons()
         .find((button) => button.nativeElement.getAttribute('data-video-index') === (index + 1).toString());
-      if (buttonToFocus) {
+      if (buttonToFocus && !buttonToFocus.nativeElement.disabled) {
         buttonToFocus.nativeElement.focus();
+      } else {
+        buttonToFocus?.nativeElement
+          .closest('[data-nav-item]')
+          ?.querySelector<HTMLButtonElement>('.correlation-video-segment-button')
+          ?.focus();
       }
     }, { injector: this.injector });
   }

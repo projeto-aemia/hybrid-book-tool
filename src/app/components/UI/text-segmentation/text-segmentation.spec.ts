@@ -317,4 +317,83 @@ describe('TextSegmentation', () => {
       expect(autoService.confidence()).toBeNull();
     });
   });
+
+  describe('List Keyboard Navigation', () => {
+    const mockSegments: TextSegment[] = [
+      {
+        sequentialId: 0,
+        pdfJsId: 'seg-1',
+        page: 1,
+        text: 'Segment 1',
+        excluded: false,
+        linkedChildren: [],
+      },
+      {
+        sequentialId: 1,
+        pdfJsId: 'seg-2',
+        page: 1,
+        text: 'Segment 2',
+        excluded: true,
+        linkedChildren: [],
+      },
+      {
+        sequentialId: 2,
+        pdfJsId: 'seg-3',
+        page: 2,
+        text: 'Segment 3',
+        excluded: false,
+        linkedChildren: [],
+      },
+    ];
+
+    beforeEach(async () => {
+      mediaFilesService.textRecord.set({ file: new File([], 'doc.pdf'), type: 'application/pdf', url: 'blob:test' });
+      textSegmentationService.status.set('idle');
+      textSegmentationService.segments.set(JSON.parse(JSON.stringify(mockSegments)));
+      fixture.detectChanges();
+      await fixture.whenStable();
+    });
+
+    it('should keep all enabled buttons in native Tab order', () => {
+      const list = fixture.debugElement.query(By.css('.segments-list')).nativeElement as HTMLElement;
+      const enabledButtons = Array.from(list.querySelectorAll<HTMLButtonElement>('button:not([disabled])'));
+      const forcedNegativeTabindex = enabledButtons.filter((button) => button.getAttribute('tabindex') === '-1');
+
+      expect(enabledButtons.length).toBeGreaterThan(0);
+      expect(forcedNegativeTabindex.length).toBe(0);
+    });
+
+    it('should navigate items with ArrowUp/ArrowDown/Home/End and fall back to main when disabled', () => {
+      const items = fixture.debugElement
+        .queryAll(By.css('[data-nav-item]'))
+        .map((el) => el.nativeElement as HTMLElement);
+      const item0Main = items[0].querySelector<HTMLButtonElement>('.segment-button')!;
+      const item1Main = items[1].querySelector<HTMLButtonElement>('.segment-button')!;
+      const item2Main = items[2].querySelector<HTMLButtonElement>('.segment-button')!;
+      const item1Up = items[1].querySelector<HTMLButtonElement>('.up-button')!;
+      const item0Toggle = items[0].querySelector<HTMLButtonElement>('.exclude-button')!;
+      const item1Toggle = items[1].querySelector<HTMLButtonElement>('.include-button')!;
+
+      item0Main.focus();
+      item0Main.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(item1Main);
+
+      item0Toggle.focus();
+      item0Toggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(item1Toggle);
+
+      item1Toggle.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(item0Toggle);
+
+      item1Up.focus();
+      item1Up.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(item0Main);
+
+      item0Main.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(item2Main);
+
+      item2Main.dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+      expect(document.activeElement).toBe(item0Main);
+    });
+  });
 });

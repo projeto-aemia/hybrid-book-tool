@@ -110,26 +110,36 @@ $thumbnail-height: calc(var(--button-size) * 2 + $spacing-between-up-down-button
   min-width: 0;
   display: flex;
   align-items: center;
-  padding: 0.5rem;
 }
 
 .correlation-video-segment-button {
+  position: relative;
   flex: 1;
   min-width: 0;
+  height: 100%;
   background-color: transparent;
   border: none;
   display: flex;
   align-items: center;
-  padding: 0;
+  padding: 0.25rem 0 0.25rem 0.5rem;
   cursor: pointer;
   text-align: left;
   font: inherit;
   color: inherit;
 
   &:focus-visible {
-    outline: var(--button-border-thickness) solid var(--primary-color);
-    outline-offset: 0.125rem;
-    border-radius: var(--button-border-radius);
+    outline: none;
+
+    &::after {
+      content: '';
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: calc(100% - 0.5rem);
+      height: 100%;
+      outline: var(--button-border-thickness) solid var(--primary-color);
+      border-radius: var(--button-border-radius);
+    }
   }
 
   &[aria-selected="true"],

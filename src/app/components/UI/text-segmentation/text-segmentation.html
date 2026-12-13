@@ -62,7 +62,13 @@ direction="horizontal"
         </div>
       </header>
 
-      <ol #segmentsList class="segments-list" role="list">
+      <ol
+      #segmentsList
+      class="segments-list"
+      role="list"
+      aria-label="Segmentos de texto"
+      appListNavigation
+      >
         @for (
           segment of textSegmentationService.segments();
           track segment.sequentialId;
@@ -78,7 +84,7 @@ direction="horizontal"
           [attr.data-segment-page]="segment.page"
           >
             <ol class="segments-sublist" role="list">
-              <li class="segment parent-segment" role="listitem">
+              <li class="segment parent-segment" role="listitem" data-nav-item>
                 <div class="segment-bottom-background"></div>
                 @if (!first) {
                   <div class="segment-top-background"></div>
@@ -87,6 +93,7 @@ direction="horizontal"
                       <button
                       #linkButton
                       class="link-button"
+                      data-nav-col="link"
                       aria-label="Unir com o segmento anterior"
                       [attr.data-segment-id]="segment.pdfJsId"
                       (click)="onLinkButtonClick(segment)"
@@ -96,6 +103,7 @@ direction="horizontal"
                     } @else {
                       <button
                       class="link-button"
+                      data-nav-col="link"
                       aria-label="Unir com o segmento anterior"
                       [attr.data-segment-id]="segment.pdfJsId"
                       disabled
@@ -110,6 +118,7 @@ direction="horizontal"
                     <button
                     #upButton
                     class="up-button"
+                    data-nav-col="up"
                     [attr.data-segment-id]="segment.pdfJsId"
                     [attr.aria-label]="'Mover segmento ' + (segment.sequentialId + 1) + ' para cima'"
                     [disabled]="first"
@@ -120,6 +129,7 @@ direction="horizontal"
                     <button
                     #downButton
                     class="down-button"
+                    data-nav-col="down"
                     [attr.data-segment-id]="segment.pdfJsId"
                     [attr.aria-label]="'Mover segmento ' + (segment.sequentialId + 1) + ' para baixo'"
                     [disabled]="last"
@@ -131,6 +141,8 @@ direction="horizontal"
                   @if (segment.excluded) {
                     <button
                     class="segment-button"
+                    data-nav-col="main"
+                    data-nav-main
                     [attr.aria-pressed]="segment.pdfJsId === selectedSegmentPdfJsId()?.pdfJsId"
                     (click)="onSegmentButtonClick(segment)"
                     (dblclick)="onSegmentButtonDoubleClick(segment)"
@@ -145,6 +157,8 @@ direction="horizontal"
                   } @else {
                     <button
                     class="segment-button"
+                    data-nav-col="main"
+                    data-nav-main
                     [attr.aria-pressed]="segment.pdfJsId === selectedSegmentPdfJsId()?.pdfJsId"
                     (click)="onSegmentButtonClick(segment)"
                     (dblclick)="onSegmentButtonDoubleClick(segment)"
@@ -161,6 +175,7 @@ direction="horizontal"
                     <button
                     #includeButton
                     class="include-button"
+                    data-nav-col="toggle"
                     [attr.data-segment-id]="segment.pdfJsId"
                     [attr.aria-label]="'Incluir segmento ' + (segment.sequentialId + 1)"
                     (click)="onIncludeButtonClick(segment)"
@@ -171,6 +186,7 @@ direction="horizontal"
                     <button
                     #excludeButton
                     class="exclude-button"
+                    data-nav-col="toggle"
                     [attr.data-segment-id]="segment.pdfJsId"
                     [attr.aria-label]="'Excluir segmento ' + (segment.sequentialId + 1)"
                     (click)="onExcludeButtonClick(segment)"
@@ -185,6 +201,7 @@ direction="horizontal"
                 #segmentItem
                 class="segment child-segment"
                 role="listitem"
+                data-nav-item
                 [attr.data-segment-id]="childSegment.pdfJsId"
                 [attr.data-segment-page]="childSegment.page"
                 >
@@ -193,6 +210,7 @@ direction="horizontal"
                     <button
                     #linkButton
                     class="link-button"
+                    data-nav-col="link"
                     aria-label="Desunir do segmento anterior"
                     [attr.data-segment-id]="childSegment.pdfJsId"
                     (click)="onLinkButtonClick(childSegment)"
@@ -205,6 +223,7 @@ direction="horizontal"
                       <button
                       #upButton
                       class="up-button"
+                      data-nav-col="up"
                       [attr.data-segment-id]="childSegment.pdfJsId"
                       [attr.aria-label]="'Mover segmento ' + (childSegment.sequentialId + 1) + ' para cima'"
                       (click)="onUpButtonClick(childSegment)"
@@ -214,6 +233,7 @@ direction="horizontal"
                       <button
                       #downButton
                       class="down-button"
+                      data-nav-col="down"
                       [attr.data-segment-id]="childSegment.pdfJsId"
                       [attr.aria-label]="'Mover segmento ' + (childSegment.sequentialId + 1) + ' para baixo'"
                       (click)="onDownButtonClick(childSegment)"
@@ -224,6 +244,8 @@ direction="horizontal"
                     @if (childSegment.excluded) {
                       <button
                       class="segment-button"
+                      data-nav-col="main"
+                      data-nav-main
                       [attr.aria-pressed]="childSegment.pdfJsId === selectedSegmentPdfJsId()?.pdfJsId"
                       (click)="onSegmentButtonClick(childSegment)"
                       (dblclick)="onSegmentButtonDoubleClick(childSegment)"
@@ -238,6 +260,8 @@ direction="horizontal"
                     } @else {
                       <button
                       class="segment-button"
+                      data-nav-col="main"
+                      data-nav-main
                       [attr.aria-pressed]="childSegment.pdfJsId === selectedSegmentPdfJsId()?.pdfJsId"
                       (click)="onSegmentButtonClick(childSegment)"
                       (dblclick)="onSegmentButtonDoubleClick(childSegment)"
@@ -254,6 +278,7 @@ direction="horizontal"
                       <button
                       #includeButton
                       class="include-button"
+                      data-nav-col="toggle"
                       [attr.data-segment-id]="childSegment.pdfJsId"
                       [attr.aria-label]="'Incluir segmento ' + (childSegment.sequentialId + 1)"
                       (click)="onIncludeButtonClick(childSegment)"
@@ -264,6 +289,7 @@ direction="horizontal"
                       <button
                       #excludeButton
                       class="exclude-button"
+                      data-nav-col="toggle"
                       [attr.data-segment-id]="childSegment.pdfJsId"
                       [attr.aria-label]="'Excluir segmento ' + (childSegment.sequentialId + 1)"
                       (click)="onExcludeButtonClick(childSegment)"
