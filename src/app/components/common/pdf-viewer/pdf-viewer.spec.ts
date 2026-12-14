@@ -47,12 +47,22 @@ describe('PdfViewer', () => {
     iframeDoc.body.appendChild(pageElement);
   };
 
+  const addPageToIframe = (pageNumber: number) => {
+    const newPage = iframeDoc.createElement('div');
+    newPage.className = 'page';
+    newPage.setAttribute('data-page-number', pageNumber.toString());
+    mockBoundingClientRect(newPage, { width: 1000, height: 1000, left: 0, top: 0, right: 1000, bottom: 1000 });
+    iframeDoc.body.appendChild(newPage);
+    return newPage;
+  };
+
   const addMarkedContentToPage = (
     id: string,
     leftPercent: number,
     topPercent: number,
     widthPx: number,
-    heightPx: number
+    heightPx: number,
+    targetPage: HTMLDivElement = pageElement
   ) => {
     const mc = iframeDoc.createElement('div');
     mc.className = 'markedContent';
@@ -72,7 +82,7 @@ describe('PdfViewer', () => {
     });
 
     mc.appendChild(span);
-    pageElement.appendChild(mc);
+    targetPage.appendChild(mc);
     return mc;
   };
 
@@ -377,6 +387,157 @@ describe('PdfViewer', () => {
       // Both should have highlight spans again
       expect(mc1.querySelector('.marked-content-highlight')).toBeTruthy();
       expect(mc2.querySelector('.marked-content-highlight')).toBeTruthy();
+    });
+
+    it('should create highlight rectangles on both pages and highlight both for a cross-page segment', async () => {
+      const page2Element = addPageToIframe(2);
+
+      const childPage1 = createMockSegment('mc-2', 1);
+      const childPage2First = createMockSegment('mc-3', 2);
+      const childPage2Second = createMockSegment('mc-4', 2);
+      const parentSeg = createMockSegment('mc-1', 1, [childPage1, childPage2First, childPage2Second]);
+
+      textSegmentationService.segments.set([parentSeg]);
+      textSegmentationService['addressableSegments'].add('mc-1');
+      textSegmentationService['addressableSegments'].add('mc-2');
+      textSegmentationService['addressableSegments'].add('mc-3');
+      textSegmentationService['addressableSegments'].add('mc-4');
+      textSegmentationService.status.set('success');
+
+      const mc1 = addMarkedContentToPage('mc-1', 10, 80, 100, 20, pageElement);
+      const mc2 = addMarkedContentToPage('mc-2', 10, 90, 150, 20, pageElement);
+      const mc3 = addMarkedContentToPage('mc-3', 12, 10, 100, 20, page2Element);
+      const mc4 = addMarkedContentToPage('mc-4', 12, 20, 180, 20, page2Element);
+
+      simulateTextLayerRendered(1);
+      simulateTextLayerRendered(2);
+      await fixture.whenStable();
+
+      const page1Highlight = mc1.querySelector('.marked-content-highlight') as HTMLSpanElement;
+      const page2Highlight = mc3.querySelector('.marked-content-highlight') as HTMLSpanElement;
+
+      expect(page1Highlight).toBeTruthy();
+      expect(mc2.querySelector('.marked-content-highlight')).toBeNull();
+      expect(page2Highlight).toBeTruthy();
+      expect(mc4.querySelector('.marked-content-highlight')).toBeNull();
+      expect(page1Highlight.getAttribute('data-segment-id')).toBe('mc-1');
+      expect(page2Highlight.getAttribute('data-segment-id')).toBe('mc-1');
+      expect(page2Highlight.style.top).toBe('calc(10% - 0.5rem)');
+      expect(page2Highlight.style.left).toBe('calc(12% - 0.5rem)');
+
+      // Hover on page 2 child should highlight both pages
+      mc3.querySelector('span')?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      expect(component.hoveredMarkedContent()).toEqual({ pdfJsId: 'mc-1', page: 1 });
+      expect(page1Highlight.style.outline).toContain('var(--primary-accent)');
+      expect(page2Highlight.style.outline).toContain('var(--primary-accent)');
+
+      // Mouseout should clear hover highlight on both pages
+      mc3.querySelector('span')?.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      expect(page1Highlight.style.outline).toBe('none');
+      expect(page2Highlight.style.outline).toBe('none');
+
+      // Click on page 2 child should select parent and highlight both pages
+      mc4.querySelector('span')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      expect(component.selectedMarkedContent()).toEqual({ pdfJsId: 'mc-1', page: 1 });
+      expect(page1Highlight.style.outline).toContain('var(--primary-color)');
+      expect(page2Highlight.style.outline).toContain('var(--primary-color)');
+
+      // Clearing selection should remove highlight on both pages
+      component.selectedMarkedContent.set(null);
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      expect(page1Highlight.style.outline).toBe('none');
+      expect(page2Highlight.style.outline).toBe('none');
+    });
+
+    it('should apply active selection highlight to second page when second page renders later', async () => {
+      const page2Element = addPageToIframe(2);
+
+      const childPage2 = createMockSegment('mc-2', 2);
+      const parentSeg = createMockSegment('mc-1', 1, [childPage2]);
+
+      textSegmentationService.segments.set([parentSeg]);
+      textSegmentationService['addressableSegments'].add('mc-1');
+      textSegmentationService['addressableSegments'].add('mc-2');
+      textSegmentationService.status.set('success');
+
+      const mc1 = addMarkedContentToPage('mc-1', 10, 80, 100, 20, pageElement);
+      simulateTextLayerRendered(1);
+      await fixture.whenStable();
+
+      component.selectedMarkedContent.set({ pdfJsId: 'mc-1', page: 1 });
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      const page1Highlight = mc1.querySelector('.marked-content-highlight') as HTMLSpanElement;
+      expect(page1Highlight.style.outline).toContain('var(--primary-color)');
+
+      // Now page 2 renders later
+      const mc2 = addMarkedContentToPage('mc-2', 10, 10, 100, 20, page2Element);
+      simulateTextLayerRendered(2);
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      const page2Highlight = mc2.querySelector('.marked-content-highlight') as HTMLSpanElement;
+      expect(page2Highlight).toBeTruthy();
+      expect(page1Highlight.style.outline).toContain('var(--primary-color)');
+      expect(page2Highlight.style.outline).toContain('var(--primary-color)');
+    });
+
+    it('should update highlights cleanly when linking and unlinking segments across pages', async () => {
+      const page2Element = addPageToIframe(2);
+
+      const seg1 = createMockSegment('mc-1', 1);
+      const seg2 = createMockSegment('mc-2', 2);
+
+      textSegmentationService.segments.set([seg1, seg2]);
+      textSegmentationService['addressableSegments'].add('mc-1');
+      textSegmentationService['addressableSegments'].add('mc-2');
+      textSegmentationService.status.set('success');
+
+      const mc1 = addMarkedContentToPage('mc-1', 10, 80, 100, 20, pageElement);
+      const mc2 = addMarkedContentToPage('mc-2', 10, 10, 100, 20, page2Element);
+
+      simulateTextLayerRendered(1);
+      simulateTextLayerRendered(2);
+      await fixture.whenStable();
+
+      component.selectedMarkedContent.set({ pdfJsId: 'mc-1', page: 1 });
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      const page1Highlight = mc1.querySelector('.marked-content-highlight') as HTMLSpanElement;
+      const page2Highlight = mc2.querySelector('.marked-content-highlight') as HTMLSpanElement;
+      expect(page1Highlight.style.outline).toContain('var(--primary-color)');
+      expect(page2Highlight.style.outline).toBe('none');
+
+      // Link seg2 (page 2) into seg1 (page 1)
+      textSegmentationService.segments.set([createMockSegment('mc-1', 1, [createMockSegment('mc-2', 2)])]);
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      expect(page2Highlight.getAttribute('data-segment-id')).toBe('mc-1');
+      expect(page1Highlight.style.outline).toContain('var(--primary-color)');
+      expect(page2Highlight.style.outline).toContain('var(--primary-color)');
+
+      // Unlink seg2 back into its own parent segment
+      textSegmentationService.segments.set([createMockSegment('mc-1', 1), createMockSegment('mc-2', 2)]);
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      expect(page2Highlight.getAttribute('data-segment-id')).toBe('mc-2');
+      expect(page1Highlight.style.outline).toContain('var(--primary-color)');
+      expect(page2Highlight.style.outline).toBe('none');
     });
   });
 

@@ -155,12 +155,12 @@ export class PdfViewer implements OnDestroy {
 
           // Apply active highlights for this page if they are now ready.
           const selected = this.selectedMarkedContent();
-          if (selected && selected.page === pageNumber) {
-            this.updateSelectionHighlight(selected);
+          if (selected && this.isMarkedContentOnPage(selected, pageNumber)) {
+            this.updateSelectionHighlight(selected, true);
           }
           const hovered = this.hoveredMarkedContent();
-          if (hovered && hovered.page === pageNumber) {
-            this.updateHoverHighlight(hovered);
+          if (hovered && this.isMarkedContentOnPage(hovered, pageNumber)) {
+            this.updateHoverHighlight(hovered, true);
           }
 
           if (this.pendingScrollToMarkedContent && this.pendingScrollToMarkedContent.page === pageNumber) {
@@ -202,14 +202,13 @@ export class PdfViewer implements OnDestroy {
       throw new Error('PDF viewer iframe document is not available.');
     }
     
-    const page: HTMLDivElement | null = iframeDocument.querySelector(`.page[data-page-number="${markedContent.page}"]`);
+    if (!this.hasRenderedPageForMarkedContent(iframeDocument, markedContent)) {
+      throw new Error(`Page ${markedContent.page} is not available in the PDF viewer.`);
+    }
+
     const previous: PdfJsAccessibleTextSegment | null = type === 'select'
       ? this.previousSelectedMarkedContent
       : this.previousHoveredMarkedContent;
-
-    if (page === null) {
-      throw new Error(`Page ${markedContent.page} is not available in the PDF viewer.`);
-    }
 
     if (previous) {
       if (previous.pdfJsId === markedContent.pdfJsId && previous.page === markedContent.page) {
@@ -218,9 +217,8 @@ export class PdfViewer implements OnDestroy {
       this.removeMarkedContentHighlight(previous);
     }
 
-    const markedContentElement: HTMLElement | null = iframeDocument.getElementById(markedContent.pdfJsId);
-    const highlightSpan = markedContentElement?.querySelector('.marked-content-highlight') as HTMLSpanElement | null;
-    if (highlightSpan) {
+    const highlightSpans = this.getHighlightSpans(iframeDocument, markedContent);
+    for (const highlightSpan of highlightSpans) {
       highlightSpan.style.outline = `0.25rem solid ${type === 'select'
         ? 'var(--primary-color)'
         : 'var(--primary-accent)'}`;
@@ -246,9 +244,8 @@ export class PdfViewer implements OnDestroy {
       throw new Error('PDF viewer iframe document is not available.');
     }
     
-    const highlightSpan = iframeDocument.getElementById(markedContent.pdfJsId)
-      ?.querySelector('.marked-content-highlight') as HTMLSpanElement | null;
-    if (highlightSpan) {
+    const highlightSpans = this.getHighlightSpans(iframeDocument, markedContent);
+    for (const highlightSpan of highlightSpans) {
       highlightSpan.style.outline = 'none';
       highlightSpan.style.zIndex = '0';
     }
@@ -285,8 +282,7 @@ export class PdfViewer implements OnDestroy {
     }
 
     if (selected) {
-      const page = iframeDocument.querySelector(`.page[data-page-number="${selected.page}"]`);
-      if (page) {
+      if (this.hasRenderedPageForMarkedContent(iframeDocument, selected)) {
         // If the hovered element is the same as the selected element, remove the hover highlight first.
         if (
           this.previousHoveredMarkedContent &&
@@ -348,8 +344,7 @@ export class PdfViewer implements OnDestroy {
         selected.page === hovered.page;
 
       if (!isSelected) {
-        const page = iframeDocument.querySelector(`.page[data-page-number="${hovered.page}"]`);
-        if (page) {
+        if (this.hasRenderedPageForMarkedContent(iframeDocument, hovered)) {
           try {
             this.highlightMarkedContent(hovered, 'hover');
           } catch (_e) {
@@ -465,8 +460,12 @@ export class PdfViewer implements OnDestroy {
         const parentSegment = this.textSegmentationService.findParentSegment(markedContentId);
         if (parentSegment) {
           this.selectedMarkedContent.set({ pdfJsId: parentSegment.pdfJsId, page: parentSegment.page });
-          const parentElement = iframeDocument.getElementById(parentSegment.pdfJsId);
-          (parentElement?.querySelector('.marked-content-highlight') as HTMLElement | null)?.focus();
+          const highlightSpanOnPage = Array.from(
+            pageElement.querySelectorAll<HTMLElement>('.marked-content-highlight')
+          ).find((span) => span.getAttribute('data-segment-id') === parentSegment.pdfJsId);
+          const fallbackSpan = iframeDocument.getElementById(parentSegment.pdfJsId)
+            ?.querySelector('.marked-content-highlight') as HTMLElement | null;
+          (highlightSpanOnPage ?? fallbackSpan)?.focus();
         }
       } else {
         this.selectedMarkedContent.set({ pdfJsId: markedContentId, page });
@@ -729,39 +728,43 @@ export class PdfViewer implements OnDestroy {
     });
 
     const segments = this.textSegmentationService.segments();
-    const parentSegmentsOnPage = segments.filter((s) => s.page === pageNumber);
-    const parentSegmentIdsOnPage = new Set(parentSegmentsOnPage.map((s) => s.pdfJsId));
-
-    // Remove any highlight spans from elements on this page that are not parent segments on this page.
-    const existingHighlightSpans = pageElement.querySelectorAll<HTMLSpanElement>('.marked-content-highlight');
-    existingHighlightSpans.forEach((span) => {
-      const parentId = (span.parentElement as HTMLElement)?.id;
-      if (!parentId || !parentSegmentIdsOnPage.has(parentId)) {
-        span.remove();
-      }
-    });
-
+    const segmentsOnPage = segments.filter(
+      (segment) => segment.page === pageNumber || segment.linkedChildren.some((child) => child.page === pageNumber)
+    );
+    const anchorElementIdsOnPage = new Set<string>();
     const pageClientRect = pageElement.getBoundingClientRect();
 
-    parentSegmentsOnPage.forEach((parentSegment) => {
-      const parentElement = iframeDocument.getElementById(parentSegment.pdfJsId);
-      if (!parentElement || !this.isMarkedContentElementAddressable(parentElement)) {
-        return;
+    segmentsOnPage.forEach((parentSegment) => {
+      // Collect all marked content elements belonging to this segment that are on this page.
+      const elementsToMeasure: HTMLElement[] = [];
+
+      if (parentSegment.page === pageNumber) {
+        const parentElement = iframeDocument.getElementById(parentSegment.pdfJsId);
+        if (
+          parentElement &&
+          parentElement.closest('.page') === pageElement &&
+          this.isMarkedContentElementAddressable(parentElement)
+        ) {
+          elementsToMeasure.push(parentElement);
+        }
       }
 
-      // Collect all marked content elements belonging to this segment that are on this page
-      const elementsToMeasure: HTMLElement[] = [parentElement];
       for (const child of parentSegment.linkedChildren) {
-        const childElement = iframeDocument.getElementById(child.pdfJsId);
-        if (childElement && childElement.closest('.page') === pageElement) {
-          elementsToMeasure.push(childElement);
-          
-          // Remove any highlight span on child element if present.
-          const childSpan = childElement.querySelector('.marked-content-highlight');
-          if (childSpan) {
-            childSpan.remove();
-          }
+        if (child.page !== pageNumber) {
+          continue;
         }
+        const childElement = iframeDocument.getElementById(child.pdfJsId);
+        if (
+          childElement &&
+          childElement.closest('.page') === pageElement &&
+          this.isMarkedContentElementAddressable(childElement)
+        ) {
+          elementsToMeasure.push(childElement);
+        }
+      }
+
+      if (elementsToMeasure.length === 0) {
+        return;
       }
 
       let minLeft = Number.MAX_VALUE;
@@ -814,13 +817,16 @@ export class PdfViewer implements OnDestroy {
         return;
       }
 
-      let highlightSpan = parentElement.querySelector(':scope > .marked-content-highlight') as HTMLSpanElement | null;
+      const anchorElement = elementsToMeasure[0];
+      anchorElementIdsOnPage.add(anchorElement.id);
+
+      let highlightSpan = anchorElement.querySelector(':scope > .marked-content-highlight') as HTMLSpanElement | null;
       if (!highlightSpan) {
         highlightSpan = iframeDocument.createElement('span');
 
         highlightSpan.classList.add('marked-content-highlight');
         highlightSpan.setAttribute('role', 'presentation');
-        highlightSpan.setAttribute('tabindex', '0');
+        highlightSpan.setAttribute('data-segment-id', parentSegment.pdfJsId);
         highlightSpan.style.position = 'absolute';
         highlightSpan.style.outlineOffset = '-0.25rem';
         highlightSpan.style.outline = 'none';
@@ -829,7 +835,10 @@ export class PdfViewer implements OnDestroy {
         highlightSpan.style.backgroundColor = 'transparent';
 
         this.unlisteners.push(this.renderer2.listen(highlightSpan, 'focus', () => {
-          this.hoveredMarkedContent.set({ pdfJsId: parentSegment.pdfJsId, page: pageNumber });
+          const currentParentSegment = this.textSegmentationService.findParentSegment(anchorElement.id);
+          if (currentParentSegment) {
+            this.hoveredMarkedContent.set({ pdfJsId: currentParentSegment.pdfJsId, page: currentParentSegment.page });
+          }
         }));
 
         this.unlisteners.push(this.renderer2.listen(highlightSpan, 'blur', () => {
@@ -839,18 +848,113 @@ export class PdfViewer implements OnDestroy {
         this.unlisteners.push(this.renderer2.listen(highlightSpan, 'keydown', (event: KeyboardEvent) => {
           if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
-            this.selectedMarkedContent.set({ pdfJsId: parentSegment.pdfJsId, page: pageNumber });
+            const currentParentSegment = this.textSegmentationService.findParentSegment(anchorElement.id);
+            if (currentParentSegment) {
+              this.selectedMarkedContent.set({
+                pdfJsId: currentParentSegment.pdfJsId,
+                page: currentParentSegment.page,
+              });
+            }
           }
         }));
 
-        parentElement.appendChild(highlightSpan);
+        anchorElement.appendChild(highlightSpan);
+      } else if (highlightSpan.getAttribute('data-segment-id') !== parentSegment.pdfJsId) {
+        highlightSpan.setAttribute('data-segment-id', parentSegment.pdfJsId);
+        highlightSpan.style.outline = 'none';
+        highlightSpan.style.zIndex = '0';
       }
 
+      highlightSpan.setAttribute('tabindex', '0');
       highlightSpan.style.top = `calc(${minTop}% - 0.5rem)`;
       highlightSpan.style.left = `calc(${minLeft}% - 0.5rem)`;
       highlightSpan.style.width = `calc(${maxRight - minLeft}% + 1rem)`;
       highlightSpan.style.height = `calc(${maxBottom - minTop}% + 1rem)`;
     });
+
+    // Remove any highlight spans from elements on this page that are not segment anchor elements on this page.
+    const existingHighlightSpans = pageElement.querySelectorAll<HTMLSpanElement>('.marked-content-highlight');
+    existingHighlightSpans.forEach((span) => {
+      const parentId = (span.parentElement as HTMLElement)?.id;
+      if (!parentId || !anchorElementIdsOnPage.has(parentId)) {
+        span.remove();
+      }
+    });
+  }
+
+  /**
+   * Returns all highlight span elements currently rendered in the PDF viewer for the given marked content.
+   * In 'text-segment' mode, a segment spanning multiple pages will have one highlight span per rendered page.
+   * 
+   * @param iframeDocument The PDF viewer iframe document.
+   * @param markedContent The marked content segment to find highlight spans for.
+   * @returns The array of matching highlight span elements.
+   */
+  private getHighlightSpans(iframeDocument: Document, markedContent: PdfJsAccessibleTextSegment): HTMLSpanElement[] {
+    if (this.highlightMode() === 'text-segment') {
+      return Array.from(iframeDocument.querySelectorAll<HTMLSpanElement>('.marked-content-highlight'))
+        .filter((span) => span.getAttribute('data-segment-id') === markedContent.pdfJsId);
+    }
+
+    const markedContentElement: HTMLElement | null = iframeDocument.getElementById(markedContent.pdfJsId);
+    const highlightSpan = markedContentElement?.querySelector('.marked-content-highlight') as HTMLSpanElement | null;
+    return highlightSpan ? [highlightSpan] : [];
+  }
+
+  /**
+   * Checks whether a marked content (or any of its linked children in 'text-segment' mode) appears on the given page.
+   * 
+   * @param markedContent The marked content segment to check.
+   * @param pageNumber The 1-indexed page number.
+   * @returns True if the marked content has any elements on the page, false otherwise.
+   */
+  private isMarkedContentOnPage(markedContent: PdfJsAccessibleTextSegment, pageNumber: number): boolean {
+    if (markedContent.page === pageNumber) {
+      return true;
+    }
+
+    if (this.highlightMode() === 'text-segment') {
+      const parentSegment = this.textSegmentationService.findParentSegment(markedContent.pdfJsId);
+      if (parentSegment) {
+        return (
+          parentSegment.page === pageNumber ||
+          parentSegment.linkedChildren.some((child) => child.page === pageNumber)
+        );
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Checks whether at least one page containing the marked content (or any of its linked children in 'text-segment'
+   * mode) is present in the PDF viewer DOM.
+   * 
+   * @param iframeDocument The PDF viewer iframe document.
+   * @param markedContent The marked content segment to check.
+   * @returns True if at least one relevant page element exists in the iframe document, false otherwise.
+   */
+  private hasRenderedPageForMarkedContent(
+    iframeDocument: Document,
+    markedContent: PdfJsAccessibleTextSegment
+  ): boolean {
+    if (iframeDocument.querySelector(`.page[data-page-number="${markedContent.page}"]`) !== null) {
+      return true;
+    }
+
+    if (this.highlightMode() === 'text-segment') {
+      const parentSegment = this.textSegmentationService.findParentSegment(markedContent.pdfJsId);
+      if (parentSegment) {
+        const pages = new Set<number>([parentSegment.page, ...parentSegment.linkedChildren.map((child) => child.page)]);
+        for (const pageNumber of pages) {
+          if (iframeDocument.querySelector(`.page[data-page-number="${pageNumber}"]`) !== null) {
+            return true;
+          }
+        }
+      }
+    }
+
+    return false;
   }
 
   /**
