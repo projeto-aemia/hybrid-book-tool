@@ -7,6 +7,14 @@ import {
 } from '../../../../services/video-segmentation/video-segmentation';
 import { Thumbnail } from '../../../../services/thumbnail/thumbnail';
 import { VideoAutoSegmentationService } from '../../../../services/video-auto-segmentation/video-auto-segmentation';
+import {
+  type ModelParameterDefinition,
+  type VideoAutoSegmentationEstimatedParameters,
+  type VideoAutoSegmentationParameterValues,
+} from '../../../../services/video-auto-segmentation/video-auto-segmentation-model.interface';
+import {
+  WristVerticalAdvantageToElbowModel,
+} from '../../../../services/video-auto-segmentation/models/wrist-vertical-advantage-to-elbow-model';
 import { signal } from '@angular/core';
 import { of } from 'rxjs';
 
@@ -21,16 +29,18 @@ describe('Timeline', () => {
   let fixture: ComponentFixture<Timeline>;
   let mockMediaFiles: { mediaFiles: ReturnType<typeof signal<MediaFile[]>> };
   let mockAutoSegmentation: {
-    lambda: ReturnType<typeof signal<number>>,
-    estimatedLambda: ReturnType<typeof signal<number | null>>,
+    selectedModelId: ReturnType<typeof signal<string>>,
+    selectedModelParameters: ReturnType<typeof signal<readonly ModelParameterDefinition[]>>,
+    parameterValues: ReturnType<typeof signal<VideoAutoSegmentationParameterValues>>,
+    estimatedParameters: ReturnType<typeof signal<VideoAutoSegmentationEstimatedParameters>>,
     isProcessing: ReturnType<typeof signal<boolean>>,
     statusMessage: ReturnType<typeof signal<string>>,
     progressPercentage: ReturnType<typeof signal<number>>,
     hasCachedLandmarks: ReturnType<typeof vi.fn>,
     runAutoSegmentation: ReturnType<typeof vi.fn>,
-    recalculateWithLambda: ReturnType<typeof vi.fn>,
-    setLambda: ReturnType<typeof vi.fn>,
-    resetLambdaToEstimated: ReturnType<typeof vi.fn>,
+    recalculateWithParameters: ReturnType<typeof vi.fn>,
+    setParameter: ReturnType<typeof vi.fn>,
+    resetParameterToEstimated: ReturnType<typeof vi.fn>,
     syncActiveMediaFile: ReturnType<typeof vi.fn>,
     cancel: ReturnType<typeof vi.fn>,
   };
@@ -125,16 +135,23 @@ describe('Timeline', () => {
     };
 
     mockAutoSegmentation = {
-      lambda: signal<number>(1.0),
-      estimatedLambda: signal<number | null>(null),
+      selectedModelId: signal<string>(WristVerticalAdvantageToElbowModel.MODEL_ID),
+      selectedModelParameters: signal<readonly ModelParameterDefinition[]>([
+        WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER,
+      ]),
+      parameterValues: signal<VideoAutoSegmentationParameterValues>({
+        [WristVerticalAdvantageToElbowModel.PARAM_LAMBDA]:
+          WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER.defaultValue,
+      }),
+      estimatedParameters: signal<VideoAutoSegmentationEstimatedParameters>({}),
       isProcessing: signal<boolean>(false),
       statusMessage: signal<string>(''),
       progressPercentage: signal<number>(0),
       hasCachedLandmarks: vi.fn(() => false),
       runAutoSegmentation: vi.fn().mockResolvedValue(undefined),
-      recalculateWithLambda: vi.fn(),
-      setLambda: vi.fn(),
-      resetLambdaToEstimated: vi.fn(),
+      recalculateWithParameters: vi.fn(),
+      setParameter: vi.fn(),
+      resetParameterToEstimated: vi.fn(),
       syncActiveMediaFile: vi.fn(),
       cancel: vi.fn(),
     };
@@ -1214,52 +1231,83 @@ describe('Timeline', () => {
       expect(mockAutoSegmentation.cancel).toHaveBeenCalled();
     });
 
-    it('should reset lambda to estimated and recalculate when onResetLambdaToEstimated is called', () => {
+    it('should reset parameter to estimated and recalculate when onResetParameterToEstimated is called', () => {
       component.activeMediaFileId.set('file-1' as MediaFileId);
-      mockAutoSegmentation.estimatedLambda.set(0.85);
+      mockAutoSegmentation.estimatedParameters.set({ lambda: 0.85 });
       mockAutoSegmentation.hasCachedLandmarks.mockReturnValue(true);
 
-      component.onResetLambdaToEstimated();
+      component.onResetParameterToEstimated('lambda');
 
-      expect(mockAutoSegmentation.resetLambdaToEstimated).toHaveBeenCalled();
-      expect(mockAutoSegmentation.recalculateWithLambda).toHaveBeenCalledWith('file-1', 0.85, { isManual: false });
+      expect(mockAutoSegmentation.resetParameterToEstimated).toHaveBeenCalledWith('lambda');
+      expect(mockAutoSegmentation.recalculateWithParameters).toHaveBeenCalledWith(
+        'file-1',
+        { lambda: 0.85 },
+        { isManual: false },
+      );
     });
 
-    it(
-      'should render estimated badge and button in UI when estimated lambda is available ' +
-      'and differs from lambda',
-      async () => {
-        component.isMagicPanelOpen.set(true);
-        mockAutoSegmentation.lambda.set(1.2);
-        mockAutoSegmentation.estimatedLambda.set(0.75);
-        fixture.detectChanges();
-        await fixture.whenStable();
+    it('should bind slider and numeric input attributes dynamically from selectedModelParameters', async () => {
+      component.isMagicPanelOpen.set(true);
+      mockAutoSegmentation.selectedModelParameters.set([
+        {
+          id: 'lambda',
+          name: 'Custom Lambda Label',
+          type: 'number',
+          defaultValue: 2.5,
+          min: 0.5,
+          max: 5.0,
+          step: 0.1,
+        },
+      ]);
+      mockAutoSegmentation.parameterValues.set({ lambda: 2.5 });
+      fixture.detectChanges();
+      await fixture.whenStable();
 
-        const compiled = fixture.nativeElement as HTMLElement;
-        const badge = compiled.querySelector('.magic-estimated-badge');
-        const resetBtn = compiled.querySelector('.magic-reset-lambda-btn') as HTMLButtonElement;
+      const compiled = fixture.nativeElement as HTMLElement;
+      const label = compiled.querySelector('.magic-label');
+      const slider = compiled.querySelector('#magic-lambda-slider') as HTMLInputElement;
+      const numberInput = compiled.querySelector('#magic-lambda-input') as HTMLInputElement;
 
-        expect(badge).toBeTruthy();
-        expect(badge?.textContent).toContain('0.75');
-        expect(resetBtn).toBeTruthy();
+      expect(label?.textContent).toContain('Custom Lambda Label:');
+      expect(slider.min).toBe('0.5');
+      expect(slider.max).toBe('5');
+      expect(slider.step).toBe('0.1');
+      expect(numberInput.min).toBe('0.5');
+      expect(numberInput.max).toBe('5');
+      expect(numberInput.step).toBe('0.1');
+    });
 
-        resetBtn.click();
-        expect(mockAutoSegmentation.resetLambdaToEstimated).toHaveBeenCalled();
-      }
-    );
+    it('should render estimated badge and reset button when estimate differs from value', async () => {
+      component.isMagicPanelOpen.set(true);
+      mockAutoSegmentation.parameterValues.set({ lambda: 1.2 });
+      mockAutoSegmentation.estimatedParameters.set({ lambda: 0.75 });
+      fixture.detectChanges();
+      await fixture.whenStable();
 
-    it('should update lambda signal immediately and schedule throttled recalculation via rAF on slider change', () => {
+      const compiled = fixture.nativeElement as HTMLElement;
+      const badge = compiled.querySelector('.magic-estimated-badge');
+      const resetBtn = compiled.querySelector('.magic-reset-param-btn') as HTMLButtonElement;
+
+      expect(badge).toBeTruthy();
+      expect(badge?.textContent).toContain('0.75');
+      expect(resetBtn).toBeTruthy();
+
+      resetBtn.click();
+      expect(mockAutoSegmentation.resetParameterToEstimated).toHaveBeenCalledWith('lambda');
+    });
+
+    it('should update parameter and schedule rAF recalculation on slider change', () => {
       component.activeMediaFileId.set('file-1' as MediaFileId);
       mockAutoSegmentation.hasCachedLandmarks.mockReturnValue(true);
       const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
       rafSpy.mockClear();
 
       const mockEvent = { target: { value: '1.25' } } as unknown as Event;
-      component.onLambdaSliderChange(mockEvent);
+      component.onParameterSliderChange('lambda', mockEvent);
 
-      expect(mockAutoSegmentation.setLambda).toHaveBeenCalledWith(1.25);
+      expect(mockAutoSegmentation.setParameter).toHaveBeenCalledWith('lambda', 1.25);
       expect(rafSpy).toHaveBeenCalledTimes(1);
-      expect(mockAutoSegmentation.recalculateWithLambda).not.toHaveBeenCalled();
+      expect(mockAutoSegmentation.recalculateWithParameters).not.toHaveBeenCalled();
 
       rafSpy.mockRestore();
     });
@@ -1274,19 +1322,19 @@ describe('Timeline', () => {
         return 123;
       });
 
-      component.onLambdaSliderChange({ target: { value: '0.8' } } as unknown as Event);
-      component.onLambdaSliderChange({ target: { value: '1.2' } } as unknown as Event);
-      component.onLambdaSliderChange({ target: { value: '1.5' } } as unknown as Event);
+      component.onParameterSliderChange('lambda', { target: { value: '0.8' } } as unknown as Event);
+      component.onParameterSliderChange('lambda', { target: { value: '1.2' } } as unknown as Event);
+      component.onParameterSliderChange('lambda', { target: { value: '1.5' } } as unknown as Event);
 
       expect(rafSpy).toHaveBeenCalledTimes(1);
-      expect(mockAutoSegmentation.setLambda).toHaveBeenCalledWith(1.5);
-      expect(mockAutoSegmentation.recalculateWithLambda).not.toHaveBeenCalled();
+      expect(mockAutoSegmentation.setParameter).toHaveBeenCalledWith('lambda', 1.5);
+      expect(mockAutoSegmentation.recalculateWithParameters).not.toHaveBeenCalled();
 
       expect(rafCallback).not.toBeNull();
       rafCallback!(performance.now());
 
-      expect(mockAutoSegmentation.recalculateWithLambda).toHaveBeenCalledTimes(1);
-      expect(mockAutoSegmentation.recalculateWithLambda).toHaveBeenCalledWith('file-1', 1.5);
+      expect(mockAutoSegmentation.recalculateWithParameters).toHaveBeenCalledTimes(1);
+      expect(mockAutoSegmentation.recalculateWithParameters).toHaveBeenCalledWith('file-1', { lambda: 1.5 });
 
       rafSpy.mockRestore();
     });
@@ -1296,14 +1344,14 @@ describe('Timeline', () => {
       mockAutoSegmentation.hasCachedLandmarks.mockReturnValue(true);
 
       const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame');
-      component.onLambdaSliderChange({ target: { value: '1.4' } } as unknown as Event);
+      component.onParameterSliderChange('lambda', { target: { value: '1.4' } } as unknown as Event);
 
-      expect(mockAutoSegmentation.recalculateWithLambda).not.toHaveBeenCalled();
+      expect(mockAutoSegmentation.recalculateWithParameters).not.toHaveBeenCalled();
 
-      component.onLambdaSliderCommit();
+      component.onParameterSliderCommit();
 
       expect(cancelRafSpy).toHaveBeenCalled();
-      expect(mockAutoSegmentation.recalculateWithLambda).toHaveBeenCalledWith('file-1', 1.4);
+      expect(mockAutoSegmentation.recalculateWithParameters).toHaveBeenCalledWith('file-1', { lambda: 1.4 });
 
       cancelRafSpy.mockRestore();
     });
@@ -1313,13 +1361,13 @@ describe('Timeline', () => {
       mockAutoSegmentation.hasCachedLandmarks.mockReturnValue(true);
 
       const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame');
-      component.onLambdaSliderChange({ target: { value: '0.9' } } as unknown as Event);
+      component.onParameterSliderChange('lambda', { target: { value: '0.9' } } as unknown as Event);
 
-      component.onLambdaInputChange({ target: { value: '1.1' } } as unknown as Event);
+      component.onParameterInputChange('lambda', { target: { value: '1.1' } } as unknown as Event);
 
       expect(cancelRafSpy).toHaveBeenCalled();
-      expect(mockAutoSegmentation.setLambda).toHaveBeenCalledWith(1.1);
-      expect(mockAutoSegmentation.recalculateWithLambda).toHaveBeenCalledWith('file-1', 1.1);
+      expect(mockAutoSegmentation.setParameter).toHaveBeenCalledWith('lambda', 1.1);
+      expect(mockAutoSegmentation.recalculateWithParameters).toHaveBeenCalledWith('file-1', { lambda: 1.1 });
 
       cancelRafSpy.mockRestore();
     });
@@ -1329,7 +1377,7 @@ describe('Timeline', () => {
       mockAutoSegmentation.hasCachedLandmarks.mockReturnValue(true);
 
       const cancelRafSpy = vi.spyOn(window, 'cancelAnimationFrame');
-      component.onLambdaSliderChange({ target: { value: '1.3' } } as unknown as Event);
+      component.onParameterSliderChange('lambda', { target: { value: '1.3' } } as unknown as Event);
 
       component.ngOnDestroy();
 
@@ -1337,16 +1385,16 @@ describe('Timeline', () => {
       cancelRafSpy.mockRestore();
     });
 
-    it('should update lambda without scheduling recalculation when landmarks are not cached', () => {
+    it('should update parameter without scheduling recalculation when landmarks are not cached', () => {
       component.activeMediaFileId.set('file-1' as MediaFileId);
       mockAutoSegmentation.hasCachedLandmarks.mockReturnValue(false);
       const rafSpy = vi.spyOn(window, 'requestAnimationFrame');
 
-      component.onLambdaSliderChange({ target: { value: '0.75' } } as unknown as Event);
+      component.onParameterSliderChange('lambda', { target: { value: '0.75' } } as unknown as Event);
 
-      expect(mockAutoSegmentation.setLambda).toHaveBeenCalledWith(0.75);
+      expect(mockAutoSegmentation.setParameter).toHaveBeenCalledWith('lambda', 0.75);
       expect(rafSpy).not.toHaveBeenCalled();
-      expect(mockAutoSegmentation.recalculateWithLambda).not.toHaveBeenCalled();
+      expect(mockAutoSegmentation.recalculateWithParameters).not.toHaveBeenCalled();
 
       rafSpy.mockRestore();
     });

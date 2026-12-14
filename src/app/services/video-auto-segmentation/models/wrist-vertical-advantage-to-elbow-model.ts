@@ -4,6 +4,7 @@ import {
   type VideoAutoSegmentationResult,
   type SegmentInterval,
   type ModelParameterDefinition,
+  type NumberModelParameterDefinition,
   type VideoAutoSegmentationEstimationInput,
   type VideoAutoSegmentationEstimatedParameters,
 } from '../video-auto-segmentation-model.interface';
@@ -11,7 +12,8 @@ import {
   type PoseLandmarkPoint,
   type FramePoseLandmarks,
 } from '../../landmark-extraction/landmark-data.interface';
-import { estimateLambdaFromEnergy } from '../algorithms/introselect';
+import { findQuantiles } from '../algorithms/introselect';
+import { normalizeParameterValue } from '../model-parameter-utils';
 
 interface RegionItem {
   start: number,
@@ -24,26 +26,39 @@ interface RegionItem {
  * Detects active sign language signing regions from subsampled MediaPipe pose landmarks.
  */
 export class WristVerticalAdvantageToElbowModel implements VideoAutoSegmentationModel {
-  public readonly id = 'wrist-vertical-advantage';
-  public readonly name = 'Heurística da vantagem vertical do punho em relação ao cotovelo';
-  public readonly description = 'Heurística baseada na vantagem vertical do punho em relação ao cotovelo, normalizada' +
-    'pela distância dos ombros com detecção de atividade de sinal baseada em energia de curta duração (STE).';
+  public static readonly MODEL_ID = 'wrist-vertical-advantage';
+  public static readonly PARAM_LAMBDA = 'lambda';
+  public static readonly PARAM_MIN_REGION_LENGTH = 'minRegionLength';
 
-  public static readonly DEFAULT_LAMBDA = 1.0;
+  /**
+   * Single source of truth for the activity threshold (`lambda`) parameter metadata.
+   */
+  public static readonly LAMBDA_PARAMETER: NumberModelParameterDefinition = {
+    id: WristVerticalAdvantageToElbowModel.PARAM_LAMBDA,
+    name: 'Limiar de atividade (λ)',
+    description: 'Limiar de energia de movimento para detecção de atividade gestual de sinalização',
+    type: 'number',
+    defaultValue: 1.0,
+    min: 0.0,
+    max: 2.0,
+    step: 0.05,
+  };
+
   public static readonly DEFAULT_MIN_REGION_LENGTH = 4;
   public static readonly MIN_SEGMENT_DURATION_OFFSET = 0.033;
 
+  private static readonly REST_QUANTILE = 0.10;
+  private static readonly ACTIVE_QUANTILE = 0.95;
+  private static readonly ESTIMATION_ALPHA = 0.25;
+
+  public readonly id = WristVerticalAdvantageToElbowModel.MODEL_ID;
+  public readonly name = 'Heurística da vantagem vertical do punho em relação ao cotovelo';
+  public readonly description = 'Heurística baseada na vantagem vertical do punho em relação ao cotovelo, ' +
+    'normalizada pela distância dos ombros com detecção de atividade de sinal baseada em energia de curta ' +
+    'duração (STE).';
+
   public readonly parameters: readonly ModelParameterDefinition[] = [
-    {
-      id: 'lambda',
-      name: 'Limiar de atividade (λ)',
-      description: 'Limiar de energia de movimento para detecção de atividade gestual de sinalização',
-      type: 'number',
-      defaultValue: WristVerticalAdvantageToElbowModel.DEFAULT_LAMBDA,
-      min: 0.0,
-      max: 2.0,
-      step: 0.05,
-    },
+    WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER,
   ];
 
   // MediaPipe pose landmark indices
@@ -164,9 +179,9 @@ export class WristVerticalAdvantageToElbowModel implements VideoAutoSegmentation
   }
 
   /**
-   * Automatic lambda threshold estimation heuristic as formulated in LAMBDA_HEURISTIC.md:
+   * Automatic lambda threshold estimation heuristic:
    * Uses Introselect with 3-way partitioning to find Q(0.10) (resting floor) and Q(0.95) (active ceiling),
-   * interpolating with alpha = 0.25 to obtain the estimated lambda threshold.
+   * interpolating with alpha = 0.25 and normalizing strictly against {@link LAMBDA_PARAMETER}.
    *
    * @param input Kinematic landmark data, framerate, and duration.
    * @returns Object containing the estimated lambda threshold.
@@ -174,24 +189,35 @@ export class WristVerticalAdvantageToElbowModel implements VideoAutoSegmentation
   public estimateParameters(
     input: VideoAutoSegmentationEstimationInput,
   ): VideoAutoSegmentationEstimatedParameters {
+    const lambdaDef = WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER;
     const energy = this.getOrComputeShortTimeEnergy(input.landmarks, input.framerate);
     if (!energy || energy.length === 0) {
-      return { lambda: WristVerticalAdvantageToElbowModel.DEFAULT_LAMBDA };
+      return { [WristVerticalAdvantageToElbowModel.PARAM_LAMBDA]: lambdaDef.defaultValue };
     }
 
-    const estimatedLambda = estimateLambdaFromEnergy(energy);
-    return { lambda: estimatedLambda };
+    const [eRest, eActive] = findQuantiles(energy, [
+      WristVerticalAdvantageToElbowModel.REST_QUANTILE,
+      WristVerticalAdvantageToElbowModel.ACTIVE_QUANTILE,
+    ]);
+    const deltaE = Math.max(0, eActive - eRest);
+    const estimated = eRest + WristVerticalAdvantageToElbowModel.ESTIMATION_ALPHA * deltaE;
+    const normalizedLambda = normalizeParameterValue(lambdaDef, estimated) as number;
+
+    return { [WristVerticalAdvantageToElbowModel.PARAM_LAMBDA]: normalizedLambda };
   }
 
   /**
    * Executes the heuristic segmentation pipeline over the provided landmark data.
    *
-   * @param input Kinematic landmark data, framerate, duration, and optional lambda threshold.
+   * @param input Kinematic landmark data, framerate, duration, and generic parameter values.
    * @returns Active sample regions and segment intervals in seconds.
    */
   public segment(input: VideoAutoSegmentationInput): VideoAutoSegmentationResult {
-    const { landmarks, framerate, duration } = input;
-    const minRegionLength = input.minRegionLength ?? WristVerticalAdvantageToElbowModel.DEFAULT_MIN_REGION_LENGTH;
+    const { landmarks, framerate, duration, parameters } = input;
+    const rawMinRegionLength = parameters?.[WristVerticalAdvantageToElbowModel.PARAM_MIN_REGION_LENGTH];
+    const minRegionLength = typeof rawMinRegionLength === 'number' && Number.isFinite(rawMinRegionLength)
+      ? rawMinRegionLength
+      : WristVerticalAdvantageToElbowModel.DEFAULT_MIN_REGION_LENGTH;
 
     if (landmarks.length === 0 || duration <= 0 || framerate <= 0) {
       return { activeRegions: [], segments: [] };
@@ -203,10 +229,15 @@ export class WristVerticalAdvantageToElbowModel implements VideoAutoSegmentation
     }
 
     const totalSamples = shortTimeEnergy.length;
-    let lambdaParam = input.lambda;
-    if (lambdaParam === undefined || lambdaParam === null || isNaN(lambdaParam)) {
+    const lambdaDef = WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER;
+    const rawLambda = parameters?.[WristVerticalAdvantageToElbowModel.PARAM_LAMBDA];
+    let lambdaParam: number;
+    if (typeof rawLambda === 'number' && Number.isFinite(rawLambda)) {
+      lambdaParam = normalizeParameterValue(lambdaDef, rawLambda) as number;
+    } else {
       const estimated = this.estimateParameters(input);
-      lambdaParam = estimated.lambda ?? WristVerticalAdvantageToElbowModel.DEFAULT_LAMBDA;
+      const estimatedLambda = estimated[WristVerticalAdvantageToElbowModel.PARAM_LAMBDA];
+      lambdaParam = typeof estimatedLambda === 'number' ? estimatedLambda : lambdaDef.defaultValue;
     }
 
     const signalActive = new Uint8Array(totalSamples);

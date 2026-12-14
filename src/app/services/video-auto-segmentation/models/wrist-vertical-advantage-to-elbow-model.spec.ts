@@ -19,7 +19,7 @@ describe('WristVerticalAdvantageModel', () => {
       landmarks: [],
       framerate: 5,
       duration: 0,
-      lambda: 1.0,
+      parameters: { lambda: 1.0 },
     });
     expect(result.segments).toEqual([]);
     expect(result.activeRegions).toEqual([]);
@@ -31,7 +31,7 @@ describe('WristVerticalAdvantageModel', () => {
       landmarks,
       framerate: 5,
       duration: 0.4,
-      lambda: 1.0,
+      parameters: { lambda: 1.0 },
     });
     expect(result.segments).toEqual([]);
     expect(result.activeRegions).toEqual([]);
@@ -80,7 +80,7 @@ describe('WristVerticalAdvantageModel', () => {
       landmarks: frames,
       framerate,
       duration: totalFrames / framerate,
-      lambda: 1.0,
+      parameters: { lambda: 1.0 },
     });
 
     expect(result.segments.length).toBe(0);
@@ -106,7 +106,7 @@ describe('WristVerticalAdvantageModel', () => {
       landmarks: frames,
       framerate,
       duration: totalFrames / framerate,
-      lambda: 0.5,
+      parameters: { lambda: 0.5 },
     });
 
     expect(result.segments.length).toBeGreaterThan(0);
@@ -133,8 +133,7 @@ describe('WristVerticalAdvantageModel', () => {
       landmarks: frames,
       framerate,
       duration: totalFrames / framerate,
-      lambda: 0.5,
-      minRegionLength: 8,
+      parameters: { lambda: 0.5, minRegionLength: 8 },
     });
 
     // 5 active frames resulting from a single impulse are smaller than minRegionLength=8 and merged into rest
@@ -164,23 +163,27 @@ describe('WristVerticalAdvantageModel', () => {
       landmarks: frames,
       framerate,
       duration: totalFrames / framerate,
-      lambda: 0.2,
+      parameters: { lambda: 0.2 },
     });
 
     // Continuity filling bridges the single missing frame so segmentation continues seamlessly
     expect(result.segments.length).toBe(1);
   });
 
-  it('should expose lambda in model parameter definitions', () => {
-    expect(model.parameters).toBeDefined();
-    const lambdaDef = model.parameters?.find((p) => p.id === 'lambda');
+  it('should expose lambda in model parameter definitions as single source of truth', () => {
+    expect(model.parameters).toEqual([WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER]);
+    const lambdaDef = model.parameters.find((p) => p.id === WristVerticalAdvantageToElbowModel.PARAM_LAMBDA);
     expect(lambdaDef).toBeDefined();
     expect(lambdaDef?.type).toBe('number');
-    expect(lambdaDef?.min).toBe(0.0);
-    expect(lambdaDef?.max).toBe(2.0);
+    if (lambdaDef?.type === 'number') {
+      expect(lambdaDef.min).toBe(WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER.min);
+      expect(lambdaDef.max).toBe(WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER.max);
+      expect(lambdaDef.step).toBe(WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER.step);
+      expect(lambdaDef.defaultValue).toBe(WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER.defaultValue);
+    }
   });
 
-  it('should estimate lambda parameter using Introselect with 3-way partitioning', () => {
+  it('should estimate lambda parameter using Introselect with 3-way partitioning within parameter bounds', () => {
     const frames: FramePoseLandmarks[] = [];
     const framerate = 5;
     const totalFrames = 50;
@@ -199,9 +202,45 @@ describe('WristVerticalAdvantageModel', () => {
       duration: totalFrames / framerate,
     });
 
-    expect(estimated.lambda).toBeDefined();
-    expect(estimated.lambda).toBeGreaterThan(0.0);
-    expect(estimated.lambda).toBeLessThanOrEqual(2.0);
+    const lambdaVal = estimated[WristVerticalAdvantageToElbowModel.PARAM_LAMBDA] as number;
+    expect(lambdaVal).toBeDefined();
+    expect(lambdaVal).toBeGreaterThanOrEqual(WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER.min);
+    expect(lambdaVal).toBeLessThanOrEqual(WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER.max);
+  });
+
+  it('should return default lambda when estimating parameters on empty or invalid landmarks', () => {
+    const estimated = model.estimateParameters({
+      landmarks: [],
+      framerate: 5,
+      duration: 0,
+    });
+
+    expect(estimated[WristVerticalAdvantageToElbowModel.PARAM_LAMBDA]).toBe(
+      WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER.defaultValue,
+    );
+  });
+
+  it('should clamp estimated lambda to LAMBDA_PARAMETER bounds when energy is all zeros or very high', () => {
+    const zeroFrames = Array.from({ length: 20 }, () => createFullFrame(0.8, 0.5));
+    const zeroEst = model.estimateParameters({
+      landmarks: zeroFrames,
+      framerate: 5,
+      duration: 4,
+    });
+    expect(zeroEst[WristVerticalAdvantageToElbowModel.PARAM_LAMBDA]).toBe(
+      WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER.min,
+    );
+
+    // High energy frames where wrists are far above elbows and shoulders are narrow
+    const highFrames = Array.from({ length: 20 }, () => createFullFrame(-2.0, 2.0));
+    const highEst = model.estimateParameters({
+      landmarks: highFrames,
+      framerate: 5,
+      duration: 4,
+    });
+    expect(highEst[WristVerticalAdvantageToElbowModel.PARAM_LAMBDA]).toBe(
+      WristVerticalAdvantageToElbowModel.LAMBDA_PARAMETER.max,
+    );
   });
 
   it('should default to estimated lambda when segment is called without lambda', () => {

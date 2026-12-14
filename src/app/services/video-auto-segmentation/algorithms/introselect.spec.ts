@@ -6,7 +6,6 @@ import {
   findQuantiles,
   findQuantile,
   findPercentile,
-  estimateLambdaFromEnergy,
 } from './introselect';
 
 describe('Introselect with 3-Way Partitioning', () => {
@@ -145,51 +144,6 @@ describe('Introselect with 3-Way Partitioning', () => {
     it('should handle empty or single-element inputs safely', () => {
       expect(findQuantiles([], [0.1, 0.5])).toEqual([0, 0]);
       expect(findQuantiles([7.5], [0.1, 0.95])).toEqual([7.5, 7.5]);
-    });
-  });
-
-  describe('estimateLambdaFromEnergy', () => {
-    it('should calculate lambda according to LAMBDA_HEURISTIC formula: P10 + 0.25 * (P95 - P10)', () => {
-      // Create a distribution where P10 is 0.80 and P95 is 1.60
-      // Expected: 0.80 + 0.25 * (1.60 - 0.80) = 0.80 + 0.20 = 1.00
-      const energy = new Float32Array(101);
-      for (let i = 0; i <= 100; i++) {
-        // Linearly spaced from 0 to 2
-        energy[i] = i / 50.0;
-      }
-
-      // P10 (index 10) = 0.20, P95 (index 95) = 1.90
-      // 0.20 + 0.25 * (1.90 - 0.20) = 0.625
-      // Let's test with values where P10 = 0.8 and P95 = 1.6
-      const sample = [
-        ...Array.from({ length: 10 }, () => 0.5),
-
-        // Rank 10
-        0.8,
-        ...Array.from({ length: 84 }, () => 1.2),
-
-        // Rank 95
-        1.6,
-        ...Array.from({ length: 5 }, () => 2.0),
-      ];
-
-      // 0.8 + 0.25 * (1.6 - 0.8) = 1.0
-      const estimated = estimateLambdaFromEnergy(sample);
-      expect(estimated).toBe(1.0);
-    });
-
-    it('should return 1.0 for empty input array', () => {
-      expect(estimateLambdaFromEnergy([])).toBe(1.0);
-    });
-
-    it('should clamp minimum lambda to minLambda (0.01)', () => {
-      const zeros = new Float32Array(50).fill(0);
-      expect(estimateLambdaFromEnergy(zeros)).toBe(0.01);
-    });
-
-    it('should clamp maximum lambda to maxLambda (2.0)', () => {
-      const highValues = new Float32Array(50).fill(10.0);
-      expect(estimateLambdaFromEnergy(highValues)).toBe(2.0);
     });
   });
 });

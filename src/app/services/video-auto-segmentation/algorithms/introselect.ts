@@ -278,33 +278,3 @@ export function findPercentile(
 ): number {
   return findQuantile(data, p / 100.0);
 }
-
-/**
- * Automatic lambda threshold estimation heuristic as formulated in LAMBDA_HEURISTIC.md:
- * - Resting energy floor: E_rest = Q(0.10) (10th percentile)
- * - Active energy ceiling: E_active = Q(0.95) (95th percentile)
- * - Dynamic range: Delta E = E_active - E_rest
- * - Estimated lambda: lambda_hat = E_rest + alpha * Delta E (with alpha = 0.25)
- *
- * @param shortTimeEnergy Array of short-time energy signal values.
- * @param minLambda Optional lower bound clamp (default 0.01).
- * @param maxLambda Optional upper bound clamp (default 2.0).
- * @returns Estimated lambda threshold rounded to two decimal places.
- */
-export function estimateLambdaFromEnergy(
-  shortTimeEnergy: Float32Array | number[] | readonly number[],
-  minLambda = 0.01,
-  maxLambda = 2.0,
-): number {
-  if (shortTimeEnergy.length === 0) {
-    return 1.0;
-  }
-
-  const [eRest, eActive] = findQuantiles(shortTimeEnergy, [0.10, 0.95]);
-  const deltaE = Math.max(0, eActive - eRest);
-  const alpha = 0.25;
-  const estimated = eRest + alpha * deltaE;
-
-  const clamped = Math.max(minLambda, Math.min(maxLambda, estimated));
-  return Number(clamped.toFixed(2));
-}

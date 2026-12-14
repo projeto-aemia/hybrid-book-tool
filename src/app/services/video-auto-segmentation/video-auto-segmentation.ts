@@ -5,14 +5,26 @@ import { UndoRedoService } from '../undo/undo-redo';
 import { MediaFiles, type MediaFileId } from '../media-files/media-files';
 import { AutoSegmentVideoCommand } from '../undo/commands/video-segmentation-commands';
 import {
+  type ModelParameterDefinition,
+  type ModelParameterValue,
+  type VideoAutoSegmentationEstimatedParameters,
   type VideoAutoSegmentationModel,
+  type VideoAutoSegmentationParameterValues,
   type VideoAutoSegmentationResult,
 } from './video-auto-segmentation-model.interface';
+import {
+  buildDefaultParameterValues,
+  normalizeEstimatedParameters,
+  normalizeParameterMap,
+  normalizeParameterValue,
+} from './model-parameter-utils';
 import { WristVerticalAdvantageToElbowModel } from './models/wrist-vertical-advantage-to-elbow-model';
 import { type LandmarkExtractionProgress } from '../landmark-extraction/landmark-data.interface';
 
 /**
  * Service orchestrating automatic video segmentation workflows across modular algorithms.
+ * Remains strictly model-agnostic by delegating parameter schemas, defaults, bounds, and estimation
+ * to the active {@link VideoAutoSegmentationModel}.
  */
 @Service()
 export class VideoAutoSegmentationService {
@@ -22,12 +34,8 @@ export class VideoAutoSegmentationService {
   private readonly mediaFilesService = inject(MediaFiles);
   private readonly destroyRef = inject(DestroyRef, { optional: true });
 
-  public static readonly MIN_LAMBDA = 0.0;
-  public static readonly MAX_LAMBDA = 2.0;
-  public static readonly DEFAULT_LAMBDA = 1.0;
-
   public readonly models = signal<VideoAutoSegmentationModel[]>([new WristVerticalAdvantageToElbowModel()]);
-  public readonly selectedModelId = signal<string>('wrist-vertical-advantage');
+  public readonly selectedModelId = signal<string>(this.models()[0].id);
 
   public readonly selectedModel = computed<VideoAutoSegmentationModel>(() => {
     const list = this.models();
@@ -35,15 +43,23 @@ export class VideoAutoSegmentationService {
     return list.find((m) => m.id === targetId) ?? list[0];
   });
 
-  public readonly lambda = signal<number>(VideoAutoSegmentationService.DEFAULT_LAMBDA);
-  public readonly estimatedLambda = signal<number | null>(null);
-  public readonly isLambdaManuallyModified = signal<boolean>(false);
+  public readonly selectedModelParameters = computed<readonly ModelParameterDefinition[]>(() => {
+    return this.selectedModel().parameters;
+  });
+
+  public readonly parameterValues = signal<VideoAutoSegmentationParameterValues>(
+    buildDefaultParameterValues(this.selectedModel().parameters),
+  );
+
+  public readonly estimatedParameters = signal<VideoAutoSegmentationEstimatedParameters>({});
+  public readonly manuallyModifiedParameters = signal<ReadonlySet<string>>(new Set());
   public readonly isProcessing = signal<boolean>(false);
   public readonly currentProgress = signal<LandmarkExtractionProgress | null>(null);
   public readonly activeMediaFileId = signal<MediaFileId | null>(null);
   public readonly statusMessage = signal<string>('');
 
-  private readonly fileEstimatedLambdas = new Map<MediaFileId, number>();
+  private readonly fileEstimatedParameters = new Map<string, VideoAutoSegmentationEstimatedParameters>();
+  private lastSyncedMediaFileId: MediaFileId | null = null;
 
   public readonly progressPercentage = computed<number>(() => {
     return this.currentProgress()?.progressPercentage ?? 0;
@@ -75,56 +91,119 @@ export class VideoAutoSegmentationService {
       const filtered = list.filter((m) => m.id !== model.id);
       return [...filtered, model];
     });
+
+    if (model.id === this.selectedModelId()) {
+      this.parameterValues.set(buildDefaultParameterValues(model.parameters));
+      this.manuallyModifiedParameters.set(new Set());
+      this.syncActiveMediaFile(this.lastSyncedMediaFileId);
+    }
   }
 
   /**
-   * Selects the active auto-segmentation algorithm model by ID.
+   * Selects the active auto-segmentation algorithm model by ID, resets parameter values to the new
+   * model's declared defaults, and synchronizes estimations for the active media file.
    *
    * @param modelId The ID of the model to select.
    */
   public selectModel(modelId: string): void {
-    if (this.models().some((m) => m.id === modelId)) {
-      this.selectedModelId.set(modelId);
+    const targetModel = this.models().find((m) => m.id === modelId);
+    if (!targetModel) {
+      return;
     }
+
+    this.selectedModelId.set(modelId);
+    this.parameterValues.set(buildDefaultParameterValues(targetModel.parameters));
+    this.manuallyModifiedParameters.set(new Set());
+    this.syncActiveMediaFile(this.lastSyncedMediaFileId);
   }
 
   /**
-   * Updates the lambda activity threshold parameter, clamped between 0 and 2.
+   * Retrieves the parameter metadata definition for the given parameter ID on the currently selected model.
    *
-   * @param value The desired lambda threshold value.
+   * @param paramId Parameter identifier declared by the active model.
+   * @returns The matching {@link ModelParameterDefinition}, or `undefined` if not declared by the active model.
+   */
+  public getParameterDefinition(paramId: string): ModelParameterDefinition | undefined {
+    return this.selectedModelParameters().find((p) => p.id === paramId);
+  }
+
+  /**
+   * Updates a parameter value on the active model, normalizing it strictly against the model's
+   * declared {@link ModelParameterDefinition}.
+   *
+   * @param paramId Parameter identifier declared by the active model.
+   * @param value The desired parameter value.
    * @param options Configuration options specifying whether this change was manually initiated by the user.
    */
-  public setLambda(value: number, options?: { isManual?: boolean }): void {
-    const clamped = Math.max(
-      VideoAutoSegmentationService.MIN_LAMBDA,
-      Math.min(VideoAutoSegmentationService.MAX_LAMBDA, Number(value.toFixed(2))),
-    );
-    this.lambda.set(clamped);
+  public setParameter(
+    paramId: string,
+    value: ModelParameterValue,
+    options?: { isManual?: boolean },
+  ): void {
+    const model = this.selectedModel();
+    const def = model.parameters.find((p) => p.id === paramId);
+    if (!def) {
+      return;
+    }
+
+    const baseNormalized = normalizeParameterValue(def, value);
+    const normalized = typeof model.normalizeParameter === 'function'
+      ? model.normalizeParameter(paramId, baseNormalized)
+      : baseNormalized;
+
+    this.parameterValues.update((prev) => ({
+      ...prev,
+      [paramId]: normalized,
+    }));
+
     if (options?.isManual !== false) {
-      this.isLambdaManuallyModified.set(true);
+      this.manuallyModifiedParameters.update((prev) => {
+        if (prev.has(paramId)) {
+          return prev;
+        }
+        const next = new Set(prev);
+        next.add(paramId);
+        return next;
+      });
     }
   }
 
   /**
-   * Resets the lambda activity threshold back to the automatically estimated value for the active file.
+   * Resets a specific parameter back to the automatically estimated value for the active media file and model.
+   *
+   * @param paramId Parameter identifier declared by the active model.
    */
-  public resetLambdaToEstimated(): void {
-    const est = this.estimatedLambda();
-    if (est !== null) {
-      this.isLambdaManuallyModified.set(false);
-      this.setLambda(est, { isManual: false });
+  public resetParameterToEstimated(paramId: string): void {
+    const est = this.estimatedParameters()[paramId];
+    if (est === undefined) {
+      return;
     }
+
+    this.manuallyModifiedParameters.update((prev) => {
+      if (!prev.has(paramId)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      next.delete(paramId);
+      return next;
+    });
+    this.setParameter(paramId, est, { isManual: false });
   }
 
   /**
-   * Retrieves or computes the estimated lambda threshold for the specified media file if landmarks are cached.
+   * Retrieves or computes normalized estimated parameter values for the specified media file and
+   * currently selected model if landmarks are cached.
    *
    * @param mediaFileId Target media file ID.
-   * @returns Estimated lambda threshold or null if unavailable.
+   * @returns Normalized estimated parameters or `null` if landmarks are not cached or estimation is unsupported.
    */
-  public getEstimatedLambdaForFile(mediaFileId: MediaFileId): number | null {
-    if (this.fileEstimatedLambdas.has(mediaFileId)) {
-      return this.fileEstimatedLambdas.get(mediaFileId)!;
+  public getEstimatedParametersForFile(
+    mediaFileId: MediaFileId,
+  ): VideoAutoSegmentationEstimatedParameters | null {
+    const model = this.selectedModel();
+    const cacheKey = this.buildEstimationCacheKey(mediaFileId, model.id);
+    if (this.fileEstimatedParameters.has(cacheKey)) {
+      return this.fileEstimatedParameters.get(cacheKey)!;
     }
 
     const landmarksData = this.landmarkExtractionService.getCachedLandmarks(mediaFileId);
@@ -132,38 +211,40 @@ export class VideoAutoSegmentationService {
       return null;
     }
 
-    const model = this.selectedModel();
     if (typeof model.estimateParameters === 'function') {
-      const estimated = model.estimateParameters({
+      const rawEstimated = model.estimateParameters({
         landmarks: landmarksData.landmarks,
         framerate: landmarksData.framerate,
         duration: landmarksData.duration,
       });
-      if (typeof estimated.lambda === 'number' && !isNaN(estimated.lambda)) {
-        this.fileEstimatedLambdas.set(mediaFileId, estimated.lambda);
-        return estimated.lambda;
-      }
+      const normalized = normalizeEstimatedParameters(model, rawEstimated);
+      this.fileEstimatedParameters.set(cacheKey, normalized);
+      return normalized;
     }
 
     return null;
   }
 
   /**
-   * Synchronizes the estimated lambda signal and default lambda with the currently active media file.
+   * Synchronizes estimated and non-manually-modified parameter signals with the currently active media file.
    *
    * @param mediaFileId Current active media file ID.
    */
   public syncActiveMediaFile(mediaFileId: MediaFileId | null): void {
+    this.lastSyncedMediaFileId = mediaFileId;
     if (!mediaFileId) {
-      this.estimatedLambda.set(null);
+      this.estimatedParameters.set({});
       return;
     }
 
-    const est = this.getEstimatedLambdaForFile(mediaFileId);
-    this.estimatedLambda.set(est);
+    const est = this.getEstimatedParametersForFile(mediaFileId) ?? {};
+    this.estimatedParameters.set(est);
 
-    if (!this.isLambdaManuallyModified() && est !== null) {
-      this.setLambda(est, { isManual: false });
+    const manualSet = this.manuallyModifiedParameters();
+    for (const [paramId, val] of Object.entries(est)) {
+      if (val !== undefined && !manualSet.has(paramId)) {
+        this.setParameter(paramId, val, { isManual: false });
+      }
     }
   }
 
@@ -184,6 +265,7 @@ export class VideoAutoSegmentationService {
    *
    * @param mediaFileId The media file to segment.
    * @param options Optional configuration including forcing re-extraction of landmarks.
+   * @throws {Error} If no media file matches `mediaFileId`.
    */
   public async runAutoSegmentation(
     mediaFileId: MediaFileId,
@@ -225,38 +307,41 @@ export class VideoAutoSegmentationService {
       });
 
       if (options?.forceReextract) {
-        this.isLambdaManuallyModified.set(false);
+        this.manuallyModifiedParameters.set(new Set());
+        this.clearEstimatedParametersForFile(mediaFileId);
       }
 
       const model = this.selectedModel();
-      let effectiveLambda = this.lambda();
 
       // Run parameter estimation heuristic if supported by the model
       if (typeof model.estimateParameters === 'function') {
-        const estimated = model.estimateParameters({
+        const rawEstimated = model.estimateParameters({
           landmarks: landmarksData.landmarks,
           framerate: landmarksData.framerate,
           duration: landmarksData.duration,
         });
+        const normalizedEst = normalizeEstimatedParameters(model, rawEstimated);
+        this.fileEstimatedParameters.set(
+          this.buildEstimationCacheKey(mediaFileId, model.id),
+          normalizedEst,
+        );
+        this.estimatedParameters.set(normalizedEst);
 
-        if (typeof estimated.lambda === 'number' && !isNaN(estimated.lambda)) {
-          const estLambda = estimated.lambda;
-          this.fileEstimatedLambdas.set(mediaFileId, estLambda);
-          this.estimatedLambda.set(estLambda);
-
-          // By default, use estimated lambda unless manually modified by the user
-          if (!this.isLambdaManuallyModified()) {
-            this.setLambda(estLambda, { isManual: false });
-            effectiveLambda = estLambda;
+        // Apply estimated values for parameters not manually overridden by the user
+        const manualSet = this.manuallyModifiedParameters();
+        for (const [paramId, val] of Object.entries(normalizedEst)) {
+          if (val !== undefined && !manualSet.has(paramId)) {
+            this.setParameter(paramId, val, { isManual: false });
           }
         }
       }
 
+      const effectiveParameters = normalizeParameterMap(model, this.parameterValues());
       const result: VideoAutoSegmentationResult = model.segment({
         landmarks: landmarksData.landmarks,
         framerate: landmarksData.framerate,
         duration: landmarksData.duration,
-        lambda: effectiveLambda,
+        parameters: effectiveParameters,
       });
 
       const applied = this.videoSegmentationService.applyAutoSegments(mediaFileId, result.segments);
@@ -291,19 +376,25 @@ export class VideoAutoSegmentationService {
   }
 
   /**
-   * Recalculates segment boundaries in real-time when the lambda threshold parameter changes,
+   * Recalculates segment boundaries in real-time when one or more model parameters change,
    * provided landmark data is already cached.
    *
    * @param mediaFileId The media file ID to re-segment.
-   * @param newLambda The new lambda threshold.
-   * @param options Configuration options specifying whether this change was manually initiated by the user.
+   * @param updates Optional partial parameter updates to apply before running segmentation.
+   * @param options Configuration options specifying whether updates were manually initiated by the user.
    */
-  public recalculateWithLambda(
+  public recalculateWithParameters(
     mediaFileId: MediaFileId,
-    newLambda: number,
+    updates?: Partial<VideoAutoSegmentationParameterValues>,
     options?: { isManual?: boolean },
   ): void {
-    this.setLambda(newLambda, options);
+    if (updates) {
+      for (const [paramId, val] of Object.entries(updates)) {
+        if (val !== undefined) {
+          this.setParameter(paramId, val, options);
+        }
+      }
+    }
 
     const landmarksData = this.landmarkExtractionService.getCachedLandmarks(mediaFileId);
     if (!landmarksData) {
@@ -311,11 +402,12 @@ export class VideoAutoSegmentationService {
     }
 
     const model = this.selectedModel();
+    const effectiveParameters = normalizeParameterMap(model, this.parameterValues());
     const result: VideoAutoSegmentationResult = model.segment({
       landmarks: landmarksData.landmarks,
       framerate: landmarksData.framerate,
       duration: landmarksData.duration,
-      lambda: this.lambda(),
+      parameters: effectiveParameters,
     });
 
     const applied = this.videoSegmentationService.applyAutoSegments(mediaFileId, result.segments);
@@ -344,5 +436,18 @@ export class VideoAutoSegmentationService {
     this.landmarkExtractionService.cancelActiveExtraction();
     this.isProcessing.set(false);
     this.statusMessage.set('Operação cancelada pelo usuário.');
+  }
+
+  private buildEstimationCacheKey(mediaFileId: MediaFileId, modelId: string): string {
+    return `${mediaFileId}::${modelId}`;
+  }
+
+  private clearEstimatedParametersForFile(mediaFileId: MediaFileId): void {
+    const prefix = `${mediaFileId}::`;
+    for (const key of this.fileEstimatedParameters.keys()) {
+      if (key.startsWith(prefix)) {
+        this.fileEstimatedParameters.delete(key);
+      }
+    }
   }
 }

@@ -9,36 +9,77 @@ export interface SegmentInterval {
 }
 
 /**
- * Metadata definition for a model's tunable parameter.
+ * Supported primitive value types for auto-segmentation model parameters.
  */
-export interface ModelParameterDefinition<T = number | string | boolean> {
+export type ModelParameterValue = number | boolean | string;
+
+/**
+ * Shared metadata fields common to all model parameter definitions.
+ */
+export interface ModelParameterBase<K extends string, T extends ModelParameterValue> {
   readonly id: string,
   readonly name: string,
   readonly description?: string,
-  readonly type: 'number' | 'boolean' | 'string' | 'select',
+  readonly type: K,
   readonly defaultValue: T,
-  readonly min?: number,
-  readonly max?: number,
-  readonly step?: number,
+}
+
+/**
+ * Metadata definition for a bounded numeric model parameter.
+ */
+export interface NumberModelParameterDefinition extends ModelParameterBase<'number', number> {
+  readonly min: number,
+  readonly max: number,
+  readonly step: number,
+  readonly precision?: number,
   readonly unit?: string,
 }
 
 /**
- * Generic dictionary of arbitrary heuristic parameters passed to segmentation models.
+ * Metadata definition for a boolean toggle model parameter.
  */
-export interface VideoAutoSegmentationParameters {
-  lambda?: number,
-  minRegionLength?: number,
-  [key: string]: unknown,
+export type BooleanModelParameterDefinition = ModelParameterBase<'boolean', boolean>;
+
+/**
+ * Metadata definition for a free-text string model parameter.
+ */
+export type StringModelParameterDefinition = ModelParameterBase<'string', string>;
+
+/**
+ * Option entry for a select model parameter.
+ */
+export interface ModelSelectOption<T extends string | number = string> {
+  readonly value: T,
+  readonly label: string,
 }
 
 /**
- * Result dictionary returned by parameter estimation heuristics.
+ * Metadata definition for a discrete choice model parameter.
  */
-export interface VideoAutoSegmentationEstimatedParameters {
-  lambda?: number,
-  [key: string]: unknown,
+export interface SelectModelParameterDefinition<T extends string | number = string>
+  extends ModelParameterBase<'select', T> {
+  readonly options: readonly ModelSelectOption<T>[],
 }
+
+/**
+ * Discriminated union describing a model's tunable parameter metadata.
+ * Concrete models own these definitions as the single source of truth for bounds, steps, defaults, and labels.
+ */
+export type ModelParameterDefinition =
+  NumberModelParameterDefinition |
+  BooleanModelParameterDefinition |
+  StringModelParameterDefinition |
+  SelectModelParameterDefinition<string | number>;
+
+/**
+ * Dictionary of parameter values keyed by parameter ID.
+ */
+export type VideoAutoSegmentationParameterValues = Record<string, ModelParameterValue>;
+
+/**
+ * Partial dictionary of estimated parameter values keyed by parameter ID.
+ */
+export type VideoAutoSegmentationEstimatedParameters = Partial<VideoAutoSegmentationParameterValues>;
 
 /**
  * Input landmark and temporal data supplied for parameter estimation.
@@ -53,9 +94,7 @@ export interface VideoAutoSegmentationEstimationInput {
  * Input data provided to an auto-segmentation algorithm model.
  */
 export interface VideoAutoSegmentationInput extends VideoAutoSegmentationEstimationInput {
-  lambda?: number,
-  minRegionLength?: number,
-  parameters?: VideoAutoSegmentationParameters,
+  parameters?: Readonly<VideoAutoSegmentationParameterValues>,
 }
 
 /**
@@ -69,26 +108,36 @@ export interface VideoAutoSegmentationResult {
 
 /**
  * Extensible contract for auto-segmentation models and heuristics.
+ * Models must declare all tunable parameters via {@link parameters} as the single source of truth.
  */
 export interface VideoAutoSegmentationModel {
   readonly id: string,
   readonly name: string,
   readonly description: string,
-  readonly parameters?: readonly ModelParameterDefinition[],
+  readonly parameters: readonly ModelParameterDefinition[],
 
   /**
-   * Optional parameter estimation heuristic that computes recommended default parameter values
+   * Optional custom parameter normalization hook invoked after standard type/range/step normalization.
+   *
+   * @param id The parameter identifier.
+   * @param value The standard-normalized parameter value.
+   * @returns The model-normalized parameter value.
+   */
+  normalizeParameter?(id: string, value: ModelParameterValue): ModelParameterValue,
+
+  /**
+   * Optional parameter estimation heuristic that computes recommended parameter values
    * directly from extracted kinematic landmarks.
    *
    * @param input Kinematic landmark data, framerate, and duration.
-   * @returns Estimated parameter values (such as estimated lambda).
+   * @returns Estimated parameter values keyed by parameter ID.
    */
   estimateParameters?(input: VideoAutoSegmentationEstimationInput): VideoAutoSegmentationEstimatedParameters,
 
   /**
    * Evaluates pose landmarks and computes active video segments.
    *
-   * @param input Kinematic landmark data, framerate, duration, and heuristic parameters.
+   * @param input Kinematic landmark data, framerate, duration, and generic parameter values.
    * @returns Computed segment boundaries and active intervals.
    */
   segment(input: VideoAutoSegmentationInput): VideoAutoSegmentationResult,

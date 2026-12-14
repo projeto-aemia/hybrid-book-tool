@@ -25,6 +25,12 @@ import {
 } from '../../../../services/thumbnail/thumbnail';
 import { Subscription } from 'rxjs';
 import { VideoAutoSegmentationService } from '../../../../services/video-auto-segmentation/video-auto-segmentation';
+import {
+  type NumberModelParameterDefinition,
+} from '../../../../services/video-auto-segmentation/video-auto-segmentation-model.interface';
+import {
+  WristVerticalAdvantageToElbowModel,
+} from '../../../../services/video-auto-segmentation/models/wrist-vertical-advantage-to-elbow-model';
 import { UndoRedoService } from '../../../../services/undo/undo-redo';
 import {
   SplitSegmentCommand,
@@ -106,10 +112,12 @@ export class Timeline implements OnDestroy, AfterViewInit {
   private tabKeyGhostTimer: ReturnType<typeof setTimeout> | null = null;
   private trackKeyScrubTimer: ReturnType<typeof setTimeout> | null = null;
   private lastFocusedEntityId: string | null = null;
-  private lambdaRafId: number | null = null;
-  private pendingLambdaValue: number | null = null;
-  private pendingLambdaFileId: MediaFileId | null = null;
-  private isRecalculatingLambda = false;
+  protected readonly wristVerticalAdvantageModelId = WristVerticalAdvantageToElbowModel.MODEL_ID;
+  private parameterRafId: number | null = null;
+  private pendingParameterId: string | null = null;
+  private pendingParameterValue: number | null = null;
+  private pendingParameterFileId: MediaFileId | null = null;
+  private isRecalculatingParameter = false;
 
   private unlistenMouseMove: (() => void) | null = null;
   private unlistenMouseUp: (() => void) | null = null;
@@ -167,6 +175,36 @@ export class Timeline implements OnDestroy, AfterViewInit {
       return 0;
     }
     return this.videoSegmentationService.getFileDuration(active.id) ?? 0;
+  });
+
+  /**
+   * Computed parameter metadata for the wrist-vertical-advantage model's lambda threshold.
+   */
+  protected readonly wristLambdaParamDef = computed<NumberModelParameterDefinition | null>(() => {
+    const def = this.autoSegmentationService.selectedModelParameters().find(
+      (p) => p.id === WristVerticalAdvantageToElbowModel.PARAM_LAMBDA,
+    );
+    return def?.type === 'number' ? def : null;
+  });
+
+  /**
+   * Computed current value for the wrist-vertical-advantage model's lambda threshold.
+   */
+  protected readonly wristLambdaValue = computed<number | null>(() => {
+    const def = this.wristLambdaParamDef();
+    if (!def) {
+      return null;
+    }
+    const value = this.autoSegmentationService.parameterValues()[def.id];
+    return typeof value === 'number' ? value : def.defaultValue;
+  });
+
+  /**
+   * Computed estimated value for the wrist-vertical-advantage model's lambda threshold, or null if unavailable.
+   */
+  protected readonly wristEstimatedLambda = computed<number | null>(() => {
+    const value = this.autoSegmentationService.estimatedParameters()[WristVerticalAdvantageToElbowModel.PARAM_LAMBDA];
+    return typeof value === 'number' ? value : null;
   });
 
   /**
@@ -402,7 +440,7 @@ export class Timeline implements OnDestroy, AfterViewInit {
       clearTimeout(this.trackKeyScrubTimer);
       this.trackKeyScrubTimer = null;
     }
-    this.cancelPendingLambdaRecalculation();
+    this.cancelPendingParameterRecalculation();
     this.cleanupMouseListeners();
   }
 
@@ -1677,151 +1715,180 @@ export class Timeline implements OnDestroy, AfterViewInit {
   }
 
   /**
-   * Handles immediate lambda slider adjustment by updating the service signal instantly and scheduling
-   * an animation frame throttled recalculation of timeline segment boundaries.
+   * Handles immediate numeric slider adjustment by updating the parameter signal instantly and
+   * scheduling an animation frame throttled recalculation of timeline segment boundaries.
    *
+   * @param paramId Identifier of the model parameter being adjusted.
    * @param event The input change event from the range slider.
    */
-  public onLambdaSliderChange(event: Event): void {
+  public onParameterSliderChange(paramId: string, event: Event): void {
     const target = event.target as HTMLInputElement;
     const value = parseFloat(target.value);
     if (isNaN(value)) {
       return;
     }
 
-    this.autoSegmentationService.setLambda(value);
+    this.autoSegmentationService.setParameter(paramId, value);
 
     const activeId = this.activeMediaFileId();
     if (activeId && this.autoSegmentationService.hasCachedLandmarks(activeId)) {
-      this.schedulePendingLambdaRecalculation(activeId, value);
+      this.schedulePendingParameterRecalculation(activeId, paramId, value);
     }
   }
 
   /**
-   * Handles the commit event (slider release) by immediately flushing any pending lambda recalculation.
+   * Handles the commit event (slider release) by immediately flushing any pending parameter recalculation.
    */
-  public onLambdaSliderCommit(): void {
-    this.flushPendingLambdaRecalculation();
+  public onParameterSliderCommit(): void {
+    this.flushPendingParameterRecalculation();
   }
 
   /**
-   * Handles explicit numeric input of the lambda threshold, immediately cancelling pending throttled recalculations
-   * and applying the exact value synchronously.
+   * Handles explicit numeric input of a model parameter, immediately cancelling pending throttled
+   * recalculations and applying the exact value synchronously.
    *
-   * @param event The change event from the numeric lambda input.
+   * @param paramId Identifier of the model parameter being adjusted.
+   * @param event The change event from the numeric input.
    */
-  public onLambdaInputChange(event: Event): void {
+  public onParameterInputChange(paramId: string, event: Event): void {
     const target = event.target as HTMLInputElement;
     const value = parseFloat(target.value);
     if (isNaN(value)) {
       return;
     }
 
-    this.cancelPendingLambdaRecalculation();
-    this.autoSegmentationService.setLambda(value);
+    this.cancelPendingParameterRecalculation();
+    this.autoSegmentationService.setParameter(paramId, value);
 
     const activeId = this.activeMediaFileId();
     if (activeId && this.autoSegmentationService.hasCachedLandmarks(activeId)) {
-      this.autoSegmentationService.recalculateWithLambda(activeId, value);
+      this.autoSegmentationService.recalculateWithParameters(activeId, { [paramId]: value });
     }
   }
 
   /**
-   * Resets the lambda activity threshold back to the automatically estimated value
-   * and triggers recalculation of segment cuts if landmarks are cached.
+   * Resets a model parameter back to its automatically estimated value and triggers recalculation of
+   * segment cuts if landmarks are cached.
+   *
+   * @param paramId Identifier of the model parameter to reset.
    */
-  public onResetLambdaToEstimated(): void {
-    const est = this.autoSegmentationService.estimatedLambda();
-    if (est === null) {
+  public onResetParameterToEstimated(paramId: string): void {
+    const est = this.autoSegmentationService.estimatedParameters()[paramId];
+    if (est === undefined) {
       return;
     }
 
-    this.cancelPendingLambdaRecalculation();
-    this.autoSegmentationService.resetLambdaToEstimated();
+    this.cancelPendingParameterRecalculation();
+    this.autoSegmentationService.resetParameterToEstimated(paramId);
 
     const activeId = this.activeMediaFileId();
     if (activeId && this.autoSegmentationService.hasCachedLandmarks(activeId)) {
-      this.autoSegmentationService.recalculateWithLambda(activeId, est, { isManual: false });
+      this.autoSegmentationService.recalculateWithParameters(activeId, { [paramId]: est }, { isManual: false });
     }
   }
 
   /**
-   * Schedules a throttled lambda recalculation synchronized with the next animation frame.
+   * Schedules a throttled parameter recalculation synchronized with the next animation frame.
    * Coalesces rapid intermediate values to prevent UI stutter during continuous slider adjustments.
    *
    * @param mediaFileId Target media file ID.
-   * @param value Lambda threshold value to apply.
+   * @param paramId Model parameter identifier.
+   * @param value Parameter value to apply.
    */
-  private schedulePendingLambdaRecalculation(mediaFileId: MediaFileId, value: number): void {
-    this.pendingLambdaFileId = mediaFileId;
-    this.pendingLambdaValue = value;
+  private schedulePendingParameterRecalculation(
+    mediaFileId: MediaFileId,
+    paramId: string,
+    value: number,
+  ): void {
+    this.pendingParameterFileId = mediaFileId;
+    this.pendingParameterId = paramId;
+    this.pendingParameterValue = value;
 
-    if (this.lambdaRafId !== null || this.isRecalculatingLambda) {
+    if (this.parameterRafId !== null || this.isRecalculatingParameter) {
       return;
     }
 
     if (typeof requestAnimationFrame === 'function') {
-      this.lambdaRafId = requestAnimationFrame(() => {
-        this.lambdaRafId = null;
-        this.processPendingLambdaRecalculation();
+      this.parameterRafId = requestAnimationFrame(() => {
+        this.parameterRafId = null;
+        this.processPendingParameterRecalculation();
       });
     } else {
-      this.processPendingLambdaRecalculation();
+      this.processPendingParameterRecalculation();
     }
   }
 
   /**
-   * Processes and drains pending lambda recalculations, skipping intermediate frames when rapid slider
-   * movements occur.
+   * Processes and drains pending parameter recalculations, skipping intermediate frames when rapid
+   * slider movements occur.
    */
-  private processPendingLambdaRecalculation(): void {
-    if (this.pendingLambdaValue === null || this.pendingLambdaFileId === null) {
+  private processPendingParameterRecalculation(): void {
+    if (
+      this.pendingParameterId === null ||
+      this.pendingParameterValue === null ||
+      this.pendingParameterFileId === null
+    ) {
       return;
     }
 
-    this.isRecalculatingLambda = true;
+    this.isRecalculatingParameter = true;
     try {
-      while (this.pendingLambdaValue !== null && this.pendingLambdaFileId !== null) {
-        const targetValue = this.pendingLambdaValue;
-        const targetFileId = this.pendingLambdaFileId;
-        this.pendingLambdaValue = null;
-        this.pendingLambdaFileId = null;
+      while (
+        this.pendingParameterId !== null &&
+        this.pendingParameterValue !== null &&
+        this.pendingParameterFileId !== null
+      ) {
+        const targetParamId = this.pendingParameterId;
+        const targetValue = this.pendingParameterValue;
+        const targetFileId = this.pendingParameterFileId;
+        this.pendingParameterId = null;
+        this.pendingParameterValue = null;
+        this.pendingParameterFileId = null;
 
-        this.autoSegmentationService.recalculateWithLambda(targetFileId, targetValue);
+        this.autoSegmentationService.recalculateWithParameters(targetFileId, { [targetParamId]: targetValue });
       }
     } finally {
-      this.isRecalculatingLambda = false;
-      if (this.pendingLambdaValue !== null && this.pendingLambdaFileId !== null) {
-        this.schedulePendingLambdaRecalculation(this.pendingLambdaFileId, this.pendingLambdaValue);
+      this.isRecalculatingParameter = false;
+      if (
+        this.pendingParameterId !== null &&
+        this.pendingParameterValue !== null &&
+        this.pendingParameterFileId !== null
+      ) {
+        this.schedulePendingParameterRecalculation(
+          this.pendingParameterFileId,
+          this.pendingParameterId,
+          this.pendingParameterValue,
+        );
       }
     }
   }
 
   /**
-   * Flushes any pending throttled lambda recalculation immediately.
+   * Flushes any pending throttled parameter recalculation immediately.
    */
-  private flushPendingLambdaRecalculation(): void {
-    if (this.lambdaRafId !== null) {
+  private flushPendingParameterRecalculation(): void {
+    if (this.parameterRafId !== null) {
       if (typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(this.lambdaRafId);
+        cancelAnimationFrame(this.parameterRafId);
       }
-      this.lambdaRafId = null;
+      this.parameterRafId = null;
     }
-    this.processPendingLambdaRecalculation();
+    this.processPendingParameterRecalculation();
   }
 
   /**
-   * Cancels any pending scheduled lambda recalculation.
+   * Cancels any pending scheduled parameter recalculation.
    */
-  private cancelPendingLambdaRecalculation(): void {
-    if (this.lambdaRafId !== null) {
+  private cancelPendingParameterRecalculation(): void {
+    if (this.parameterRafId !== null) {
       if (typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(this.lambdaRafId);
+        cancelAnimationFrame(this.parameterRafId);
       }
-      this.lambdaRafId = null;
+      this.parameterRafId = null;
     }
-    this.pendingLambdaValue = null;
-    this.pendingLambdaFileId = null;
+    this.pendingParameterId = null;
+    this.pendingParameterValue = null;
+    this.pendingParameterFileId = null;
   }
 
   /**

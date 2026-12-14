@@ -177,58 +177,63 @@
   @if (isMagicPanelOpen()) {
     <div class="timeline-magic-panel" role="region" aria-label="Painel de segmentação automática">
       <div class="magic-panel-row">
-        <div class="magic-control-group">
-          <label for="magic-lambda-slider" class="magic-label">
-            Limiar de atividade (&lambda;):
-          </label>
-          <input
-          id="magic-lambda-slider"
-          type="range"
-          class="magic-slider"
-          min="0"
-          max="2"
-          step="0.05"
-          [value]="autoSegmentationService.lambda()"
-          (input)="onLambdaSliderChange($event)"
-          (change)="onLambdaSliderCommit()"
-          [disabled]="autoSegmentationService.isProcessing()"
-          aria-label="Ajustar sensibilidade do limiar lambda"
-          />
-          <input
-          id="magic-lambda-input"
-          type="number"
-          class="magic-number-input"
-          min="0"
-          max="2"
-          step="0.05"
-          [value]="autoSegmentationService.lambda()"
-          (change)="onLambdaInputChange($event)"
-          [disabled]="autoSegmentationService.isProcessing()"
-          aria-label="Valor numérico do limiar lambda"
-          />
-          @if (autoSegmentationService.estimatedLambda() !== null) {
-            <span
-            class="magic-estimated-badge"
-            title="Valor estimado automaticamente pela heurística para este vídeo"
-            >
-              Estimado: {{ autoSegmentationService.estimatedLambda() }}
-            </span>
-            @if (autoSegmentationService.lambda() !== autoSegmentationService.estimatedLambda()) {
-              <button
-              type="button"
-              class="magic-reset-lambda-btn"
-              (click)="onResetLambdaToEstimated()"
-              [disabled]="autoSegmentationService.isProcessing()"
-              title="Redefinir limiar para o valor estimado"
-              [attr.aria-label]="
-                'Redefinir limiar para o valor estimado de ' + autoSegmentationService.estimatedLambda()
-              "
-              >
-                Usar estimado
-              </button>
+        @switch (autoSegmentationService.selectedModelId()) {
+          @case (wristVerticalAdvantageModelId) {
+            @if (wristLambdaParamDef(); as lambdaDef) {
+              <div class="magic-control-group">
+                <label for="magic-lambda-slider" class="magic-label">
+                  {{ lambdaDef.name }}:
+                </label>
+                <input
+                id="magic-lambda-slider"
+                type="range"
+                class="magic-slider"
+                [min]="lambdaDef.min"
+                [max]="lambdaDef.max"
+                [step]="lambdaDef.step"
+                [value]="wristLambdaValue()"
+                (input)="onParameterSliderChange(lambdaDef.id, $event)"
+                (change)="onParameterSliderCommit()"
+                [disabled]="autoSegmentationService.isProcessing()"
+                [attr.title]="lambdaDef.description ?? null"
+                [attr.aria-label]="'Ajustar ' + lambdaDef.name"
+                />
+                <input
+                id="magic-lambda-input"
+                type="number"
+                class="magic-number-input"
+                [min]="lambdaDef.min"
+                [max]="lambdaDef.max"
+                [step]="lambdaDef.step"
+                [value]="wristLambdaValue()"
+                (change)="onParameterInputChange(lambdaDef.id, $event)"
+                [disabled]="autoSegmentationService.isProcessing()"
+                [attr.aria-label]="'Valor numérico de ' + lambdaDef.name"
+                />
+                @if (wristEstimatedLambda() !== null) {
+                  <span
+                  class="magic-estimated-badge"
+                  title="Valor estimado automaticamente pela heurística para este vídeo"
+                  >
+                    Estimado: {{ wristEstimatedLambda() }}
+                  </span>
+                  @if (wristLambdaValue() !== wristEstimatedLambda()) {
+                    <button
+                    type="button"
+                    class="magic-reset-param-btn"
+                    (click)="onResetParameterToEstimated(lambdaDef.id)"
+                    [disabled]="autoSegmentationService.isProcessing()"
+                    title="Redefinir parâmetro para o valor estimado"
+                    [attr.aria-label]="'Redefinir ' + lambdaDef.name + ' para o valor estimado de ' + wristEstimatedLambda()"
+                    >
+                      Usar estimado
+                    </button>
+                  }
+                }
+              </div>
             }
           }
-        </div>
+        }
 
         <div class="magic-actions">
           @if (!autoSegmentationService.isProcessing()) {
